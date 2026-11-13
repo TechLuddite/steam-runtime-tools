@@ -20,10 +20,6 @@ We have:
 In software that runs on the host system (`steam-launcher`),
 we can expect to find:
 
-* Ubuntu 16.04: dpkg 1.18.4, apt 1.2.35
-    (no longer supported by Steam [after 2025-08-15][glibc-minspec])
-* Ubuntu 18.04: dpkg 1.19.0.5, apt 1.6.17
-    (no longer supported by Steam [after 2025-08-15][glibc-minspec])
 * Ubuntu 20.04: dpkg 1.19.7, apt 2.0.11
 * Ubuntu 22.04: dpkg 1.21.1, apt 2.4.14
 * Debian 12: dpkg 1.21.22, apt 2.6.1
@@ -126,17 +122,16 @@ We have:
 
 For software that runs on the host system (such as `steam-launcher`),
 see <https://repology.org/project/glibc/versions>.
+Since November 2026,
+Steam [requires glibc ≥ 2.31][glibc-minspec],
+making it incompatible with older LTS distributions such as
+Ubuntu 18.04,
+Slackware 14.2 and
+RHEL/CentOS 8.
+
 Some key versions,
 focusing on distros with a slower release cycle (LTS or "enterprise"):
 
-* Ubuntu 16.04: 2.23
-    (no longer supported by Steam [after 2025-08-15][glibc-minspec])
-* Slackware 14.2: 2.23
-    (no longer supported by Steam [after 2025-08-15][glibc-minspec])
-* Ubuntu 18.04: 2.27
-    (no longer supported by Steam [after 2025-08-15][glibc-minspec])
-* RHEL/CentOS 8: 2.28
-    (no longer supported by Steam [after 2025-08-15][glibc-minspec])
 * Ubuntu 20.04: 2.31
 * openSUSE Leap 15.4, 15.5: 2.31
 * Mageia 8: 2.32
@@ -200,12 +195,6 @@ see <https://repology.org/project/python/versions>.
 Some key versions,
 focusing on distros with a slower release cycle (LTS or "enterprise"):
 
-* Ubuntu 16.04: 3.5.1
-    (no longer supported by Steam [after 2025-08-15][glibc-minspec])
-* Ubuntu 18.04: 3.6.7
-    (no longer supported by Steam [after 2025-08-15][glibc-minspec])
-* RHEL/CentOS 8: 3.6.8
-    (no longer supported by Steam [after 2025-08-15][glibc-minspec])
 * Ubuntu 20.04: 3.8.2
 * RHEL/CentOS 9: 3.9.23
 * Ubuntu 22.04: 3.10.6
