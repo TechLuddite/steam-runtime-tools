@@ -177,10 +177,10 @@ paths, for example:
 * X11: `/tmp/.X11-unix/X0`, replacing `0` with the display number
 * Wayland (optional): `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY` or
     `$XDG_RUNTIME_DIR/wayland-0`
+* D-Bus session bus: as described by `$DBUS_SESSION_BUS_ADDRESS`,
+    or `$XDG_RUNTIME_DIR/bus`
 * D-Bus system bus (recommended): `/var/run/dbus/system_bus_socket` or
     `/run/dbus/system_bus_socket`
-* D-Bus session bus (recommended): as described by `$DBUS_SESSION_BUS_ADDRESS`,
-    or `$XDG_RUNTIME_DIR/bus`
 * PulseAudio (recommended): as described by `$PULSE_SERVER`, or see
     `pressure-vessel/flatpak-run.c` in `steam-runtime-tools` source code
     for the full search path
