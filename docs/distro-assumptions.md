@@ -49,15 +49,16 @@ Steam games:
     found in `.../steamapps/common/LegacySteamRuntime`,
     with the actual `LD_LIBRARY_PATH` runtime in
     found in `.../steamapps/common/LegacySteamRuntime/steam-runtime`.
-    In the default 32-bit Steam Client,
-    `~/.steam/root/ubuntu12_32/steam-runtime` is another copy of scout.
+    Before November 2026,
+    `~/.steam/root/ubuntu12_32/steam-runtime` was another copy of scout
+    used by the 32-bit Steam Client.
 
 To improve long-term compatibility with older native Linux games, there
 is also a special container runtime
 [`.../steamapps/common/SteamLinuxRuntime`][scout-on-soldier],
 referred to as `Steam Linux Runtime 1.0 (scout)`,
-which starts a Steam Runtime 2 'soldier' container and then uses a
-Steam Runtime 1 'scout' environment inside that container.
+which starts a Steam Runtime 2 'soldier' container and then uses the
+equivalent of the Legacy Steam Runtime inside that container.
 This behaves like a combination of 'soldier' and 'scout'.
 
 ## Audience
@@ -315,7 +316,7 @@ Similar exceptions for other distributions can be added if necessary
 by [opening a Steam Runtime issue][Steam Runtime issues].
 
 On entry to Steam code, shared libraries that are shipped with Steam
-itself, including the Steam Runtime in
+itself, including the deprecated Steam Runtime in
 `~/.steam/root/ubuntu12_32/steam-runtime`, should **not** be in the
 `LD_LIBRARY_PATH`.
 The Steam startup scripts will add the Steam Runtime

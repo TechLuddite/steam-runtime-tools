@@ -1,19 +1,29 @@
 # Introduction to the `LD_LIBRARY_PATH` Steam Runtime
 
 <!-- This document:
-Copyright 2019-2022 Collabora Ltd.
+Copyright 2019-2026 Collabora Ltd.
 SPDX-License-Identifier: MIT
 -->
 
 ## The `scout` runtime
 
-The Linux version of Steam runs on many Linux distributions, ranging
+The Linux version of Steam can run older native Linux games on many
+Linux distributions,
+ranging
 from the latest rolling-release distributions like Arch Linux to older
-LTS distributions like Ubuntu 14.04.
-To achieve this, it uses a special library stack, the *Steam Runtime*,
-which is installed in `~/.steam/root/ubuntu12_32/steam-runtime`.
+LTS distributions like Ubuntu 20.04.
+For these older games,
+it uses a partially-self-contained library stack.
 This is Steam Runtime version 1, codenamed `scout` after the Team
 Fortress 2 character class.
+
+This can be run in two ways:
+
+ 1. The "Steam Linux Runtime 1.0 (scout)" compatibility tool runs
+    Steam Runtime 1 inside a [Steam Runtime 2.0 (soldier) container][soldier].
+
+ 2. The "Legacy Steam Runtime" compatibility tool runs Steam Runtime 1
+    on the host system directly.
 
 The Steam Runtime provides many shared libraries that are commonly
 required by games, as well as libraries that are required by Steam itself.
@@ -23,32 +33,12 @@ backported into `scout` so that games can rely on having these newer
 versions available.
 Each library is provided as both a 64-bit build and a 32-bit build.
 
-The Steam client itself is run in an environment that adds the shared
-libraries to the library loading path, using the `LD_LIBRARY_PATH`
-environment variable.
-Here's a diagram of the situation:
-
-    |----------------------------
-    |                    Host system
-    |  /usr/bin/steam
-    |    |
-    |    \- steam.sh
-    |         |
-    |      .- \-run.sh- - - - - - - - - - - - - - - -
-    |      .    |            steam-runtime (scout)
-    |      .    |
-    |      .    \- steam binary
-    |      .         |
-    |      .      .- \- A compatibility tool- - - - -
-    |      .      .      |
-    |      .      .      \- The game
-
-Outside the Steam Runtime
-(outside the outer dotted line),
+Outside these compatibility tools,
 all libraries come
 from the operating system or from user configuration.
 
-In the Steam Runtime environment (inside the outer dotted line), each library
+In the Legacy Steam Runtime environment,
+each library
 required by a game or application is chosen like this:
 
   * If the library is not provided by the Steam Runtime, then the version
@@ -95,28 +85,12 @@ required by a game or application is chosen like this:
     These libraries are said to have been "pinned", by adding symbolic
     links in the `pinned_libs_32` and/or `pinned_libs_64` directories.
 
+The Steam Linux Runtime 1.0 environment is similar,
+but instead of running on the host system,
+it runs in a [Steam Linux Runtime 2.0 (soldier)][soldier] container.
+
 Documentation in the `steamrt` "metapackage" provides
 [more information about scout][scout].
-
-Historically,
-Steam games were also run in the same `LD_LIBRARY_PATH`-based environment.
-Each Steam game is now run wrapped in a separate compatibility tool,
-which can either be a [container runtime][],
-the [Legacy Steam Runtime][],
-or a more complex compatibility tool such as Proton.
-
-More technical background on the Steam Runtime is available in a talk
-recorded at FOSDEM 2020: [Containers and Steam][].
-
-## The `heavy` runtime
-
-Historically, the `steamwebhelper` component that is used for the Steam
-user interface used a newer `LD_LIBRARY_PATH` runtime,
-referred to as Steam Runtime 1½ `heavy`.
-It is now obsolete and is no longer included in Steam.
-
-Documentation in the `steamrt` "metapackage" provides
-[more information about heavy][heavy].
 
 ## Reporting issues
 
@@ -147,3 +121,4 @@ See the copyright information included in the Steam Runtime for details.
 [container runtime]: container-runtime.md
 [heavy]: https://gitlab.steamos.cloud/steamrt/steamrt/-/blob/steamrt/heavy/README.md
 [scout]: https://gitlab.steamos.cloud/steamrt/steamrt/-/blob/steamrt/scout/README.md
+[soldier]: container-runtime.md#soldier

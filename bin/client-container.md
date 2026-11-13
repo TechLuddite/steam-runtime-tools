@@ -32,6 +32,9 @@ but in practice,
 
 **srt-client-container** is primarily used to run the Steam Client main
 executable inside a `steamrt3c` container.
+Since November 2026,
+this is the normal mode of operation for both the beta and
+general-availability branches of the Steam Client.
 
 As well as the container itself,
 it is also responsible for running an instance of

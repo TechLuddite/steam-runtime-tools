@@ -32,6 +32,10 @@ It is implemented as a collection of Steam
 [compatibility tools][], but can also be used outside Steam for
 development and debugging.
 
+Since November 2026,
+the majority of the Steam Client also runs inside a Steam Linux Runtime
+container.
+
 The Steam Linux Runtime consists of a series of scripts that wrap a
 container-launching tool written in C, *pressure-vessel*.
 pressure-vessel normally creates containers using an included copy of the
@@ -507,12 +511,11 @@ this classification can be seen in the output of the
 [systemd-cgls(1)][systemd-cgls] tool,
 and can be a useful way to identify game processes while debugging.
 
-This is not currently done by default,
-but might become the default in a future Steam release.
-The environment variable `STEAM_LAUNCH_WRAPPER_SCOPE=1` can be set
-to request it.
-The scope cgroup will typically have a name like
-`app-steam-app975370-12345.scope`.
+Since November 2026,
+this is done by default for all games if possible.
+If this feature is not available
+(for example on systems that do not use `systemd`),
+then Steam will continue to launch the game without putting it into a cgroup.
 
 For non-Steam games (shortcuts),
 because the Steam app-ID is undefined,

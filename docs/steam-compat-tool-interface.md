@@ -222,8 +222,7 @@ look something like this:
 (In reality it would all be one line, rather than having escaped newlines
 as shown here.)
 
-In the 64-bit/steamrt3c branch of the Steam Client
-(default for the Steam Client public beta since October 2026),
+Since November 2026,
 the launch command-line is run in an environment that resembles
 the host system,
 and does not implicitly provide additional libraries or compatibility layers.
@@ -234,14 +233,14 @@ Similarly,
 for non-Steam game shortcuts,
 this command-line is normally run in an execution environment resembling
 the host operating system environment
-(even in the 32-bit/scout branch of the Steam Client).
+(this was the case even before 2026).
 
 If a compatibility tool requires the
 [scout `LD_LIBRARY_PATH` runtime][ldlp] environment,
 it should now declare a dependency on the [Legacy Steam Runtime][],
 app-ID `4690330`.
 
-For Steam games in the 32-bit/scout branch of the Steam Client,
+For Steam games in the legacy 32-bit/scout branch of the Steam Client,
 for historical reasons this command-line is normally run in the
 [scout `LD_LIBRARY_PATH` runtime][ldlp] environment.
 Most compatibility tools that do not already depend on another
@@ -285,8 +284,7 @@ Please note that not all invocations of compatibility tools take the
 user-specified launch options into account: they are used when running
 the actual game, but they are not used for install scripts.
 
-In the experimental 64-bit/steamrt3c branch of the Steam Client,
-or when launching a non-Steam game shortcut,
+Since November 2026,
 the launch options are run in an environment that resembles
 the host system.
 A directory containing basic Steam Runtime executables is prepended
@@ -295,9 +293,9 @@ in particular,
 this ensures that it is valid to set the Launch Options to
 [`steam-runtime-launch-options -- %command%`][steam-runtime-launch-options].
 
-For Steam games in the 32-bit/scout branch of the Steam Client,
+For Steam games in the legacy 32-bit/scout branch of the Steam Client,
 because the launch options are part of the command-line,
-for historical reasons they are run in the
+for historical reasons they were run in the
 [scout `LD_LIBRARY_PATH` runtime][ldlp] environment.
 Again,
 this means that they can find Steam Runtime executables such as
@@ -321,7 +319,7 @@ Some environment variables are set by Steam, including:
 
 * `PATH`:
 
-    In the experimental 64-bit/steamrt3c branch of the Steam Client,
+    Since November 2026,
     a directory containing basic Steam Runtime executables is
     prepended to the `PATH`.
     These executables may be assumed to be present:
@@ -334,9 +332,10 @@ Some environment variables are set by Steam, including:
 
     Other executables may be added in future Steam releases.
 
-    In the legacy [scout `LD_LIBRARY_PATH` runtime][ldlp],
+    In the legacy 32-bit Steam Client's
+    [scout `LD_LIBRARY_PATH` runtime][ldlp],
     a different directory containing at least the same executables
-    is prepended to the `PATH`.
+    was prepended to the `PATH`.
 
 * `STEAM_COMPAT_APP_ID`:
 
