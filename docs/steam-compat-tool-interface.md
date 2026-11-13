@@ -672,14 +672,14 @@ game's Steam metadata, as usual.
 
 The [launch options](#launch-options) are used.
 
-## Windows games with an install script (since Steam beta 1623823138)
+## Windows games with an install script
 
 Other Windows games, such as Everquest (205710), have an
 [install script][]
 conventionally named `installscript.vdf`, which must be run by an
 interpreter.
 
-Since Steam beta 1623823138, these games are run like this:
+These games are run like this:
 
 * Run the install script. For version 1 compat tools, the compat
     tool is run as usual, except that the command appended to the
@@ -712,70 +712,6 @@ Since Steam beta 1623823138, these games are run like this:
     the game's Steam metadata, as usual.
 
     The [launch options](#launch-options) are used, as usual.
-
-## Historical behaviour of Windows games (session mode v2)
-
-Before Steam beta 1623823138, Windows games had more complicated
-launch behaviour.
-
-<details><summary>Historical details</summary>
-
-Before Steam beta 1623823138, each Windows game had several setup commands
-to run before it could be launched. They were invoked like this:
-
-* Run the first setup command. For version 1 compat tools, the compat
-    tool is run as usual, except that the command appended to the
-    command-line is the setup command, not the actual game.
-    For version 2 compat tools, additionally the `%verb%` is set to `run`
-    instead of `waitforexitandrun`.
-
-    The environment variable `STEAM_COMPAT_SESSION_ID` is set to a
-    unique token (in practice a 64-bit number encoded in hex).
-
-    The environment variable `STEAM_COMPAT_APP_ID` is set to the app-ID
-    of the game.
-
-    The environment variable `SteamAppId` is *not* set in this case.
-
-    The current working directory is *not* the game's directory in this case.
-    As currently implemented, it appears to be the Steam installation
-    (usually `~/.local/share/Steam` or `~/.steam/debian-installation`)
-    but this is probably not guaranteed.
-
-    The [launch options](#launch-options) are **not** used here.
-
-    The compat tool is expected to do any setup that it needs to do
-    (for example pressure-vessel must start a container), then run
-    the given command and exit. The compat tool may leave processes
-    running in the background.
-
-* Run the second setup command, in the same way as the first, and so on.
-    More than one command can be run in parallel, so tools that need to
-    do setup (such as pressure-vessel) must use a lock to ensure the setup
-    is only done by whichever setup command wins the race to be the first.
-
-    All environment variables are the same as for the first setup command,
-    and in particular the `STEAM_COMPAT_SESSION_ID` is the same. This is
-    how compatibility tools can know which containers or subprocesses
-    to reuse.
-
-* When all setup commands have finished, run the actual game. For
-    version 2 compat tools, the `%verb%` is set to `waitforexitandrun`.
-    The compat tool is expected to terminate any background processes
-    (for example pressure-vessel terminates the container and Proton
-    terminates the `wineserver`) and wait for them to exit, then launch
-    the actual game.
-
-    The environment variable `STEAM_COMPAT_SESSION_ID` is set to the
-    same unique token as for all the setup commands, so that the compat
-    tool can identify which subprocesses or containers to tear down.
-
-    The environment variables `STEAM_COMPAT_APP_ID` and `SteamAppId`
-    are both set to the app-ID of the game as usual.
-
-    The [launch options](#launch-options) are used, as usual.
-
-</details>
 
 ## Non-Steam games
 
