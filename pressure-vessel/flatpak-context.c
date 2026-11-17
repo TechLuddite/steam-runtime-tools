@@ -3725,6 +3725,7 @@ const char *dont_mount_in_root[] = {
   "dev",
   "efi",
   "etc",
+  "keybase", /* the app at keybase.io mounts a problematic fuse filsystem */
   "lib",
   "lib32",
   "lib64",
