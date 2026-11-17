@@ -19,9 +19,9 @@ steam-runtime-tools (0.20261113.0) UNRELEASED; urgency=medium
   * Tests/CI:
     - Improve coverage (steamrt/tasks#1191, steam-runtime#865)
   * Documentation updates
-    (infrastructure/tasks#479, steamrt/tasks#1198)
+    (infrastructure/tasks#479, steamrt/tasks#1198, steamrt/tasks#90)
 
- -- Simon McVittie <smcv@collabora.com>  Fri, 13 Nov 2026 16:20:47 +0000
+ -- Simon McVittie <smcv@collabora.com>  Tue, 17 Nov 2026 14:13:20 +0000
 
 steam-runtime-tools (0.20261110.0) steamrt; urgency=medium
 
