@@ -562,6 +562,9 @@ pv_wrap_move_into_scope (const char *steam_app_id)
  * `/dev/nvidia-modeset` has not been already created, we should execute
  * `nvidia-modprobe -m` before entering in the container environment.
  *
+ * For completeness, if `nvidia.ko` has been loaded but `/dev/nvidia0` has not
+ * been already created, we execute `nvidia-modprobe -c0`.
+ *
  * nvidia-modprobe is assumed to be directly executable in the current
  * execution environment, without non-transparent emulation.
  */
@@ -569,6 +572,12 @@ gboolean
 pv_wrap_maybe_load_nvidia_modules (SrtSubprocessRunner *runner,
                                    GError **error)
 {
+  const char *nvidia_modprobe_argv[] =
+  {
+    "nvidia-modprobe",
+    "-c=0",
+    NULL
+  };
   const char *nvidia_modprobe_uvm_argv[] =
   {
     "nvidia-modprobe",
@@ -584,6 +593,12 @@ pv_wrap_maybe_load_nvidia_modules (SrtSubprocessRunner *runner,
   };
 
   g_return_val_if_fail (error == NULL || *error == NULL, FALSE);
+
+  if (g_file_test ("/sys/module/nvidia/version", G_FILE_TEST_IS_REGULAR)
+      && !g_file_test ("/dev/nvidia0", G_FILE_TEST_EXISTS))
+    return pv_run_sync (runner,
+                        SRT_ARCHITECTURE_QUARK_NONE,
+                        nvidia_modprobe_argv, NULL, NULL, error);
 
   if (g_file_test ("/sys/module/nvidia/version", G_FILE_TEST_IS_REGULAR)
       && (!g_file_test ("/sys/module/nvidia_uvm", G_FILE_TEST_IS_DIR)
