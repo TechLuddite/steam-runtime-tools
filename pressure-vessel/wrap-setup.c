@@ -543,15 +543,27 @@ pv_wrap_move_into_scope (const char *steam_app_id)
 }
 
 /*
+ * Load Nvidia modules for specific functionalities if they are missing.
+ *
  * Nvidia Vulkan ray-tracing requires to load the `nvidia_uvm.ko` kernel
  * module, and this is usually done in `libcuda.so.1` by running the setuid
  * binary `nvidia-modprobe`. But when we are inside a container we don't bind
  * `nvidia-modprobe` and, even if we did, its setuid would not be effective
  * because we have `PR_SET_NO_NEW_PRIVS` and we don't have `CAP_SYS_MODULE` in
  * our capability bounding set.
+ *
  * For this reason if the current system is using the proprietary Nvidia
- * drivers, and `nvidia_uvm.ko` has not been already loaded, we should execute
- * `nvidia-modprobe` before entering in the container environment.
+ * drivers, and `nvidia_uvm.ko` has not been already loaded or
+ * `/dev/nvidia-uvm` has not been already created, we should execute
+ * `nvidia-modprobe -u` before entering in the container environment.
+ *
+ * For similar reasons if the current system is using the proprietary Nvidia
+ * drivers, and `nvidia_modeset.ko` has not been already loaded or
+ * `/dev/nvidia-modeset` has not been already created, we should execute
+ * `nvidia-modprobe -m` before entering in the container environment.
+ *
+ * For completeness, if `nvidia.ko` has been loaded but `/dev/nvidia0` has not
+ * been already created, we execute `nvidia-modprobe -c0`.
  *
  * nvidia-modprobe is assumed to be directly executable in the current
  * execution environment, without non-transparent emulation.
@@ -563,18 +575,44 @@ pv_wrap_maybe_load_nvidia_modules (SrtSubprocessRunner *runner,
   const char *nvidia_modprobe_argv[] =
   {
     "nvidia-modprobe",
+    "-c=0",
+    NULL
+  };
+  const char *nvidia_modprobe_uvm_argv[] =
+  {
+    "nvidia-modprobe",
     "-u",
     "-c=0",
+    NULL
+  };
+  const char *nvidia_modprobe_modeset_argv[] =
+  {
+    "nvidia-modprobe",
+    "-m",
     NULL
   };
 
   g_return_val_if_fail (error == NULL || *error == NULL, FALSE);
 
   if (g_file_test ("/sys/module/nvidia/version", G_FILE_TEST_IS_REGULAR)
-      && !g_file_test ("/sys/module/nvidia_uvm", G_FILE_TEST_IS_DIR))
+      && !g_file_test ("/dev/nvidia0", G_FILE_TEST_EXISTS))
     return pv_run_sync (runner,
                         SRT_ARCHITECTURE_QUARK_NONE,
                         nvidia_modprobe_argv, NULL, NULL, error);
+
+  if (g_file_test ("/sys/module/nvidia/version", G_FILE_TEST_IS_REGULAR)
+      && (!g_file_test ("/sys/module/nvidia_uvm", G_FILE_TEST_IS_DIR)
+          || !g_file_test ("/dev/nvidia-uvm", G_FILE_TEST_EXISTS)))
+    return pv_run_sync (runner,
+                        SRT_ARCHITECTURE_QUARK_NONE,
+                        nvidia_modprobe_uvm_argv, NULL, NULL, error);
+
+  if (g_file_test ("/sys/module/nvidia/version", G_FILE_TEST_IS_REGULAR)
+      && (!g_file_test ("/sys/module/nvidia_modeset", G_FILE_TEST_IS_DIR)
+          || !g_file_test ("/dev/nvidia-modeset", G_FILE_TEST_EXISTS)))
+    return pv_run_sync (runner,
+                        SRT_ARCHITECTURE_QUARK_NONE,
+                        nvidia_modprobe_modeset_argv, NULL, NULL, error);
 
   return TRUE;
 }
