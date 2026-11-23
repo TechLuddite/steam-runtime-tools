@@ -1,5 +1,6 @@
-steam-runtime-tools (0.20261113.0) UNRELEASED; urgency=medium
+steam-runtime-tools (0.20261123.0) UNRELEASED; urgency=medium
 
+  [ Simon McVittie ]
   * s-r-launcher-service:
     - Maximize file descriptor limit for the service itself to make
       `s-r-launch-client --forward-fd` more likely to work, lowering
@@ -21,7 +22,21 @@ steam-runtime-tools (0.20261113.0) UNRELEASED; urgency=medium
   * Documentation updates
     (infrastructure/tasks#479, steamrt/tasks#1198, steamrt/tasks#90)
 
- -- Simon McVittie <smcv@collabora.com>  Tue, 17 Nov 2026 14:13:20 +0000
+  [ Antonio Ospite ]
+  * pressure-vessel:
+    - On systems where the NVIDIA proprietary driver is loaded,
+      run `nvidia-modprobe` in several modes before entering the container.
+      In particular this fixes availability of `/dev/nvidia-modeset`
+      and `/dev/nvidia-uvm` on systems where the desktop environment and
+      the 64-bit Steam Client use an AMD/Intel integrated GPU,
+      but games are expected to run on the NVIDIA discrete GPU
+      (steamrt/tasks#1209, steam-runtime#872)
+    - Exclude `/keybase` from the 64-bit Steam Client's view of the
+      filesystem, working around its FUSE filesystem's `fstatfs()` blocking
+      indefinitely and preventing Steam Client launch
+      (steamrt/tasks#1205, steam-runtime#867)
+
+ -- Simon McVittie <smcv@collabora.com>  Mon, 23 Nov 2026 16:38:46 +0000
 
 steam-runtime-tools (0.20261110.0) steamrt; urgency=medium
 
