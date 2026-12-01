@@ -142,9 +142,11 @@ fedora/custom_path3
 fedora/proc/sys/user
 fedora/usr/lib/dri
 fedora/usr/lib/gbm
+fedora/usr/lib/libva/dri
 fedora/usr/lib/vdpau
 fedora/usr/lib64/dri
 fedora/usr/lib64/gbm
+fedora/usr/lib64/libva/dri
 fedora/usr/lib64/vdpau
 fedora/usr/share/vulkan/implicit_layer.d
 fedora/run/systemd
@@ -272,12 +274,14 @@ fedora/usr/lib/libvdpau.so.1
 fedora/usr/lib/vdpau/libvdpau_nouveau.so.1
 fedora/usr/lib/vdpau/libvdpau_r600.so
 fedora/usr/lib/vdpau/libvdpau_radeonsi.so.1.0.0
+fedora/usr/lib/libva/dri/PLD-Linux_drv_video.so
 fedora/usr/lib32/libMangoHud.so
 fedora/usr/lib64/dri/i965_dri.so
 fedora/usr/lib64/dri/r600_dri.so
 fedora/usr/lib64/dri/r600_drv_video.so
 fedora/usr/lib64/dri/radeon_dri.so
 fedora/usr/lib64/dri/radeonsi_drv_video.so
+fedora/usr/lib64/libva/dri/PLD-Linux_drv_video.so
 fedora/usr/lib64/gbm/dri_gbm.so
 fedora/usr/lib64/libEGL_mesa.so.0
 fedora/usr/lib64/libgbm.so.1
