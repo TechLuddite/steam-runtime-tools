@@ -457,7 +457,8 @@ set appropriately.
 VA-API drivers are optional.
 If present, they are assumed to be compatible with `libva.so.2`, and
 available in either the search path defined by `LIBVA_DRIVERS_PATH`, or
-a `dri`
+a `dri`,
+`libva/dri`,
 or `va/drivers`
 subdirectory of the directory containing the loader library
 `libva.so.2`.

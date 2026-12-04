@@ -1021,6 +1021,9 @@ _srt_get_modules_from_loader_library (SrtSysroot *sysroot,
         /* Original path before 2009, still used on Gentoo according to
          * https://github.com/ValveSoftware/steam-for-linux/issues/13554 */
         { SRT_GRAPHICS_VAAPI_MODULE, "va/drivers" },
+        /* Path overridden by some distributions when building libva
+         * https://github.com/ValveSoftware/steam-for-linux/issues/13925 */
+        { SRT_GRAPHICS_VAAPI_MODULE, "libva/dri" },
 
         { SRT_GRAPHICS_VDPAU_MODULE, "vdpau" },
     };

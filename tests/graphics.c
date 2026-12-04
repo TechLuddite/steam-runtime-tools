@@ -4192,9 +4192,11 @@ test_dri_fedora (Fixture *f,
                                     "/usr/lib64/dri/radeon_dri.so",
                                     NULL};
   const gchar *va_api_suffixes_32[] = {"/usr/lib/dri/r600_drv_video.so",
+                                       "/usr/lib/libva/dri/PLD-Linux_drv_video.so",
                                        NULL};
   const gchar *va_api_suffixes_64[] = {"/usr/lib64/dri/r600_drv_video.so",
                                        "/usr/lib64/dri/radeonsi_drv_video.so",
+                                       "/usr/lib64/libva/dri/PLD-Linux_drv_video.so",
                                        NULL};
 
   g_test_message ("Entering %s", G_STRFUNC);
