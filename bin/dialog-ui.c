@@ -80,7 +80,6 @@ static const char *opt_text = NULL;
 static const char *opt_title = NULL;
 static unsigned opt_verbosity = 0;
 static long opt_width = 0;
-static bool opt_wrap = true;
 
 typedef struct
 {
@@ -959,7 +958,7 @@ main (int argc,
                 break;
 
             case OPTION_NO_WRAP:
-                opt_wrap = false;
+                /* ignored, not yet implemented (but non-critical) */
                 break;
 
             case OPTION_PERCENTAGE:
