@@ -387,20 +387,33 @@ engines include:
     that you have added with the version number that you plan to release,
     for example `srt_runtime_issues_get_type@Base 0.20190816.0`.
 
-* Update `debian/changelog`: `gbp dch`, edit to clarify the changelog if
-  desired, `dch -r`, set the version number.
+* Update `debian/changelog`
+  and update the version number and ABI minor/micro version in `meson.build`:
+  ```
+  ./build-aux/release-helper prepare
+  ```
+  However,
+  often the git commit messages are super-technical and not at all user facing,
+  so in general they need to be edited down to something at a medium level
+  for `debian/changelog`.
 
-* Update the version number and ABI minor/micro version in `meson.build`.
+  For the rare case of a [hotfix release](#releasing-hotfixes) the script won't work as-is,
+  so run similar commands manually.
 
-* Commit everything.
+* Commit everything:
+  ```
+  ./build-aux/release-helper commit
+  ```
 
-* Add an annotated git tag v*VERSION*.
-    Normally we copy the top changelog entry as the tag message
-    (see any earlier tag as an example).
+* Add an annotated git tag v*VERSION*;
+  ```
+  ./build-aux/release-helper tag
+  ```
 
 * Push the `main` branch and the annotated tag:
 
     ```
+    VERSION=$(dpkg-parsechangelog -S Version)
     git push --atomic origin main v$VERSION
     ```
 
