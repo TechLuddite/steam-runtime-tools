@@ -1,0 +1,89 @@
+#!/bin/sh
+# Copyright 2026 Collabora Ltd.
+# SPDX-License-Identifier: MIT
+
+set -eu
+
+EPOCH=0
+
+usage() {
+    code="$1"
+    if [ "$code" -ne 0 ]; then
+        exec >&2
+    fi
+
+    echo "Usage: $(basename "$0") <prepare|commit|tag>"
+    exit "${code}"
+}
+
+prepare() {
+  # This is meant to be run from the `main` branch
+  gbp dch -N "$EPOCH.$(date "+%Y%m%d").0" --release
+
+  VERSION=$(dpkg-parsechangelog -S Version)
+  ABI_MINOR=${VERSION#"$EPOCH".}
+
+  exec sed \
+      -e "0,/^ *version *: */{s/version *: *'[^\']*'/version : '$VERSION'/}" \
+      -e "s/^abi_minor *=.*/abi_minor = '$ABI_MINOR'/" \
+      -i meson.build
+}
+
+commit() {
+  VERSION=$(dpkg-parsechangelog -S Version)
+  exec git commit -a -s -m "Prepare v$VERSION" -e
+}
+
+tag() {
+  VERSION=$(dpkg-parsechangelog -S Version)
+  SOURCE=$(dpkg-parsechangelog -S Source)
+  CHANGES=$(dpkg-parsechangelog -S Changes | tail --lines=+3 | sed -e 's/^\.//g')
+
+  TAG_ANNOTATION="$(printf "%s v%s\n%s" "$SOURCE" "$VERSION" "$CHANGES")"
+    
+  exec git tag -a -m "$TAG_ANNOTATION" -e "v$VERSION"
+}
+
+main () {
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            (--help)
+                usage 0
+                # not reached
+                ;;
+
+            (prepare)
+                prepare
+                # not reached
+                ;;
+
+            (commit)
+                commit
+                # not reached
+                ;;
+
+            (tag)
+                tag
+                # not reached
+                ;;
+
+            (-*)
+                log "Unknown option: $1"
+                usage 255
+                # not reached
+                ;;
+
+            (*)
+                log "Unknown argument: $1"
+                usage 255
+                # not reached
+                ;;
+        esac
+    done
+
+    usage 255
+}
+
+main "$@"
+
+# vim:set sw=4 sts=4 et:
