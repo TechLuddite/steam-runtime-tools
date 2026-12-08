@@ -76,7 +76,7 @@ deb-build-snapshot \
 --upstream \
 --source \
 --download ~/tmp/build-area \
---deb-toolbx scout
+--deb-toolbx scout \
 --install-all \
 build-vm
 ```
