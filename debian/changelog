@@ -1,4 +1,4 @@
-steam-runtime-tools (0.20261204.0) UNRELEASED; urgency=medium
+steam-runtime-tools (0.20261208.0) steamrt; urgency=medium
 
   [ Simon McVittie ]
   * s-r-launcher-service:
@@ -37,8 +37,11 @@ steam-runtime-tools (0.20261204.0) UNRELEASED; urgency=medium
       (steamrt/tasks#1205, steam-runtime#867)
     - Add custom VAAPI modules path for PLD Linux
       (steamrt/tasks#1216, steam-for-linux#13925)
+  * dialog-ui: Fix compilation with clang-23
+  * CONTRIBUTING.md: Fix line continuation for deb-build-snapshot command
+  * CONTRIBUTING.md: Use helper script to automate some release tasks
 
- -- Antonio Ospite <antonio.ospite@collabora.com>  Fri, 04 Dec 2026 17:22:19 +0100
+ -- Antonio Ospite <antonio.ospite@collabora.com>  Tue, 08 Dec 2026 15:50:57 +0100
 
 steam-runtime-tools (0.20261110.0) steamrt; urgency=medium
 
