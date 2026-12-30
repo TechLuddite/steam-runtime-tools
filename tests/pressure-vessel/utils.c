@@ -705,6 +705,49 @@ test_workarounds (Fixture *f,
                         | PV_WORKAROUND_FLAGS_LIMIT_SHARED_DIRS));
 }
 
+static void
+test_locale_dir_has_non_default_locales (Fixture *f,
+                                         gconstpointer context)
+{
+  g_auto(GLnxTmpDir) tmp = { FALSE };
+  g_autoptr(GError) error = NULL;
+  glnx_autofd int opath_fd = -1;
+
+  glnx_mkdtemp ("test-pv-locales-XXXXXX", 0755, &tmp, &error);
+  g_assert_no_error (error);
+
+  /* Empty directory has no non-default locales */
+  g_assert_false (pv_locale_dir_has_non_default_locales (tmp.fd));
+
+  /* C.utf8 / C / POSIX / C.UTF-8 only: still trivial */
+  g_assert_cmpint (mkdirat (tmp.fd, "C.utf8", 0755), ==, 0);
+  g_assert_false (pv_locale_dir_has_non_default_locales (tmp.fd));
+  g_assert_cmpint (mkdirat (tmp.fd, "C", 0755), ==, 0);
+  g_assert_cmpint (mkdirat (tmp.fd, "POSIX", 0755), ==, 0);
+  g_assert_cmpint (mkdirat (tmp.fd, "C.UTF-8", 0755), ==, 0);
+  g_assert_false (pv_locale_dir_has_non_default_locales (tmp.fd));
+
+  /* Works with O_PATH dirfd as returned by _srt_sysroot_open() */
+  opath_fd = openat (tmp.fd, ".", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  g_assert_cmpint (opath_fd, >=, 0);
+  g_assert_false (pv_locale_dir_has_non_default_locales (opath_fd));
+
+  /* Adding locale-archive makes it non-trivial */
+  glnx_file_replace_contents_at (tmp.fd, "locale-archive",
+                                 (const guint8 *) "", 0,
+                                 GLNX_FILE_REPLACE_NODATASYNC,
+                                 NULL, &error);
+  g_assert_no_error (error);
+  g_assert_true (pv_locale_dir_has_non_default_locales (tmp.fd));
+  g_assert_true (pv_locale_dir_has_non_default_locales (opath_fd));
+
+  /* Replacing locale-archive with a single compiled locale also works */
+  g_assert_cmpint (unlinkat (tmp.fd, "locale-archive", 0), ==, 0);
+  g_assert_false (pv_locale_dir_has_non_default_locales (tmp.fd));
+  g_assert_cmpint (mkdirat (tmp.fd, "en_US.utf8", 0755), ==, 0);
+  g_assert_true (pv_locale_dir_has_non_default_locales (tmp.fd));
+}
+
 int
 main (int argc,
       char **argv)
@@ -727,6 +770,8 @@ main (int argc,
               setup, test_stat_describe_permissions, teardown);
   g_test_add ("/workarounds", Fixture, NULL,
               setup, test_workarounds, teardown);
+  g_test_add ("/locale-dir-has-non-default-locales", Fixture, NULL,
+              setup, test_locale_dir_has_non_default_locales, teardown);
 
   return g_test_run ();
 }

@@ -4253,6 +4253,7 @@ typedef enum
   TAKE_FROM_PROVIDER_FLAGS_IF_REGULAR = (1 << 4),
   TAKE_FROM_PROVIDER_FLAGS_REALPATH = (1 << 5),
   TAKE_FROM_PROVIDER_FLAGS_LOCALES = (1 << 6),
+  TAKE_FROM_PROVIDER_FLAGS_NON_TRIVIAL_LOCALES = (1 << 7),
   TAKE_FROM_PROVIDER_FLAGS_NONE = 0
 } TakeFromProviderFlags;
 
@@ -4682,6 +4683,15 @@ pv_runtime_take_any_from_provider (PvRuntime *self,
                          source_in_provider, local_error->message);
 
               g_clear_error (&local_error);
+              continue;
+            }
+
+          if ((flags & TAKE_FROM_PROVIDER_FLAGS_NON_TRIVIAL_LOCALES)
+              && !pv_locale_dir_has_non_default_locales (fd))
+            {
+              g_debug ("Not using \"%s/%s\" because it contains no non-default locales",
+                       provider->in_current_ns->path,
+                       source_in_provider);
               continue;
             }
 
@@ -7281,7 +7291,8 @@ pv_runtime_finish_libc_family (PvRuntime *self,
       if (!pv_runtime_take_any_from_provider (self, bwrap, lib_locale_path,
                                               "/usr/lib/locale",
                                               (TAKE_FROM_PROVIDER_FLAGS_IF_DIR
-                                               | TAKE_FROM_PROVIDER_FLAGS_LOCALES),
+                                               | TAKE_FROM_PROVIDER_FLAGS_LOCALES
+                                               | TAKE_FROM_PROVIDER_FLAGS_NON_TRIVIAL_LOCALES),
                                               error))
         return FALSE;
     }

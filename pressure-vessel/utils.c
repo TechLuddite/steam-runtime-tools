@@ -575,3 +575,62 @@ pv_stat_describe_permissions (const struct stat *stat_buf)
 
   return g_string_free_and_steal (g_steal_pointer (&buf));
 }
+
+/*
+ * pv_locale_dir_has_non_default_locales:
+ * @dir_fd: A file descriptor (may be %O_PATH) referring to a locale directory
+ *
+ * Return %TRUE if @dir_fd contains at least one entry other than the
+ * built-in C/POSIX locales (for example, `locale-archive` or a compiled
+ * locale such as `en_US.utf8`).
+ *
+ * Minimal cross-architecture graphics providers (such as FEX guestos
+ * roots) often ship `/usr/lib/locale` containing only `C.utf8`. Replacing
+ * the container's `/usr/lib/locale` with such a directory hides the
+ * container's own prebuilt `locale-archive` and forces `pv-locale-gen`
+ * to compile missing locales on every launch.
+ *
+ * Returns: %TRUE if @dir_fd appears to provide non-default locales or
+ *  cannot be inspected, %FALSE if it is empty or contains only C/POSIX
+ *  entries.
+ */
+gboolean
+pv_locale_dir_has_non_default_locales (int dir_fd)
+{
+  g_auto(GLnxDirFdIterator) iter = { 0 };
+  g_autoptr(GError) local_error = NULL;
+
+  g_return_val_if_fail (dir_fd >= 0, TRUE);
+
+  if (!glnx_dirfd_iterator_init_at (dir_fd, ".", FALSE, &iter, &local_error))
+    {
+      g_debug ("Unable to inspect provider locale directory: %s",
+               local_error->message);
+      return TRUE;
+    }
+
+  while (TRUE)
+    {
+      struct dirent *dent = NULL;
+
+      if (!glnx_dirfd_iterator_next_dent (&iter, &dent, NULL, &local_error))
+        {
+          g_debug ("Error reading provider locale directory: %s",
+                   local_error->message);
+          return TRUE;
+        }
+
+      if (dent == NULL)
+        break;
+
+      if (g_str_equal (dent->d_name, "C")
+          || g_str_equal (dent->d_name, "POSIX")
+          || g_ascii_strcasecmp (dent->d_name, "C.utf8") == 0
+          || g_ascii_strcasecmp (dent->d_name, "C.UTF-8") == 0)
+        continue;
+
+      return TRUE;
+    }
+
+  return FALSE;
+}

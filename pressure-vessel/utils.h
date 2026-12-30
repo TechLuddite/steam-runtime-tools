@@ -95,3 +95,5 @@ gchar *pv_generate_unique_filepath (const gchar *sub_dir,
                                     GHashTable *files_set);
 
 gchar *pv_stat_describe_permissions (const struct stat *stat_buf);
+
+gboolean pv_locale_dir_has_non_default_locales (int dir_fd);
