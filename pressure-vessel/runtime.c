@@ -5558,10 +5558,13 @@ setup_each_json_manifest (PvRuntime *self,
    * Layers don't need this treatment, because Vulkan-Loader will
    * deduplicate those by their names anyway.
    *
-   * Mesa also doesn't need (or get) this treatment, because it installs
-   * per-architecture filenames like radeon_icd.x86_64.json, which
-   * contain absolute paths that will only work for the appropriate
-   * architecture. */
+   * Mesa also doesn't need (or get) cross-provider deduplication, because
+   * it installs per-architecture manifests like radeon_icd.x86_64.json or
+   * asahi_icd.aarch64.json containing paths that are resolved within each
+   * provider. Even when two providers use the same non-multiarch libdir
+   * layout (such as /usr/lib) and produce byte-identical manifests, each
+   * provider's path refers to a different library, so the deduplicator
+   * keeps path-based manifests scoped to their own provider. */
   pv_manifest_deduplicator_populate (&deduplicator,
                                      (IcdDetails **) details->pdata,
                                      details->len);

@@ -815,6 +815,81 @@ icd_stack_free (IcdStack *self)
   g_slice_free (IcdStack, self);
 }
 
+typedef struct
+{
+  /* Unowned, borrowed from SrtBaseJsonGraphicsModule */
+  const char *original_json;
+  /* Unowned, borrowed from IcdDetails; NULL when library_path is a bare
+   * SONAME (contains no '/') and is therefore independent of the provider */
+  PvGraphicsProvider *provider;
+  /* Canonicalized resolved library path when library_path is a relative
+   * path containing '/'; NULL otherwise */
+  gchar *resolved_library_path;
+} PvManifestKey;
+
+typedef struct
+{
+  /* Unowned first IcdDetails seen for this key */
+  IcdDetails *first_details;
+  /* (element-type PvGraphicsProvider): Distinct providers that contributed
+   * a matching manifest (lazily allocated when seen in >1 provider) */
+  GPtrArray *providers_seen;
+} PvManifestValue;
+
+static guint
+pv_manifest_key_hash (gconstpointer p)
+{
+  const PvManifestKey *key = p;
+  guint h = g_str_hash (key->original_json);
+
+  if (key->provider != NULL)
+    h ^= g_direct_hash (key->provider);
+
+  if (key->resolved_library_path != NULL)
+    h ^= g_str_hash (key->resolved_library_path);
+
+  return h;
+}
+
+static gboolean
+pv_manifest_key_equal (gconstpointer a,
+                       gconstpointer b)
+{
+  const PvManifestKey *ka = a;
+  const PvManifestKey *kb = b;
+
+  return (ka->provider == kb->provider
+          && g_str_equal (ka->original_json, kb->original_json)
+          && g_strcmp0 (ka->resolved_library_path, kb->resolved_library_path) == 0);
+}
+
+static void
+pv_manifest_key_free (gpointer p)
+{
+  PvManifestKey *key = p;
+
+  g_free (key->resolved_library_path);
+  g_slice_free (PvManifestKey, key);
+}
+
+static void
+pv_manifest_value_free (gpointer p)
+{
+  PvManifestValue *value = p;
+
+  g_clear_pointer (&value->providers_seen, g_ptr_array_unref);
+  g_slice_free (PvManifestValue, value);
+}
+
+void
+pv_manifest_deduplicator_init (PvManifestDeduplicator *self)
+{
+  self->content_to_details = g_hash_table_new_full (pv_manifest_key_hash,
+                                                    pv_manifest_key_equal,
+                                                    pv_manifest_key_free,
+                                                    pv_manifest_value_free);
+}
+
 static void
 pv_manifest_deduplicator_add_if_unique (PvManifestDeduplicator *self,
                                         IcdDetails *details)
@@ -822,21 +897,52 @@ pv_manifest_deduplicator_add_if_unique (PvManifestDeduplicator *self,
   SrtBaseJsonGraphicsModule *module;
   const char *path_in_provider;
   const char *original_json;
+  const char *library_path;
+  PvManifestKey lookup_key = { NULL };
+  g_autofree gchar *resolved_library_path = NULL;
+  PvManifestKey *stored_key;
+  PvManifestValue *stored_value;
   void *other_voidp;
 
   module = details->icd;
   path_in_provider = module->json_path;
   original_json = module->original_json;
+  library_path = module->parent.library_path;
 
   /* We don't track the original content of layer manifests to save some
    * memory, because Vulkan-Loader will deduplicate them anyway */
   if (original_json == NULL)
     return;
 
-  if (g_hash_table_lookup_extended (self->content_to_details,
-                                    original_json, NULL, &other_voidp))
+  lookup_key.original_json = original_json;
+
+  /* A library_path containing a slash (either an absolute path such as
+   * "/usr/lib/libvulkan_asahi.so" or a path relative to the manifest
+   * directory) is resolved inside the provider it came from. Identical
+   * JSON content in two different providers therefore refers to two
+   * different libraries (for example x86_64 in an emulator rootfs vs
+   * aarch64 on the host) and must not be deduplicated across providers. */
+  if (library_path != NULL && strchr (library_path, '/') != NULL)
     {
-      IcdDetails *other = other_voidp;
+      lookup_key.provider = details->provider;
+
+      if (!g_path_is_absolute (library_path))
+        {
+          g_autofree gchar *resolved = _srt_base_graphics_module_resolve_library_path (&module->parent);
+
+          if (resolved != NULL)
+            {
+              resolved_library_path = g_canonicalize_filename (resolved, "/");
+              lookup_key.resolved_library_path = resolved_library_path;
+            }
+        }
+    }
+
+  if (g_hash_table_lookup_extended (self->content_to_details,
+                                    &lookup_key, NULL, &other_voidp))
+    {
+      PvManifestValue *value = other_voidp;
+      IcdDetails *other = value->first_details;
       SrtBaseJsonGraphicsModule *other_module = other->icd;
       const char *other_path = other_module->json_path;
 
@@ -845,16 +951,35 @@ pv_manifest_deduplicator_add_if_unique (PvManifestDeduplicator *self,
               path_in_provider, details->provider->in_current_ns->path,
               other_path, other->provider->in_current_ns->path);
       details->is_duplicate = true;
-      other->in_n_providers += 1;
+
+      if (details->provider != other->provider)
+        {
+          if (value->providers_seen == NULL)
+            {
+              value->providers_seen = g_ptr_array_new ();
+              g_ptr_array_add (value->providers_seen, other->provider);
+            }
+
+          if (!g_ptr_array_find (value->providers_seen, details->provider, NULL))
+            {
+              g_ptr_array_add (value->providers_seen, details->provider);
+              other->in_n_providers += 1;
+            }
+        }
+
       return;
     }
 
-  /* Remember it so we can ignore any subsequent duplicates.
-   * Casts are required because GHashTable is not const-correct for
-   * The cast is required because GHashTable is not const-correct for
-   * "borrowed" keys and values. */
-  g_hash_table_replace (self->content_to_details,
-                        (void *) original_json, details);
+  /* Remember it so we can ignore any subsequent duplicates. */
+  stored_key = g_slice_new0 (PvManifestKey);
+  stored_key->original_json = original_json;
+  stored_key->provider = lookup_key.provider;
+  stored_key->resolved_library_path = g_steal_pointer (&resolved_library_path);
+
+  stored_value = g_slice_new0 (PvManifestValue);
+  stored_value->first_details = details;
+
+  g_hash_table_replace (self->content_to_details, stored_key, stored_value);
 }
 
 void

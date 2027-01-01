@@ -271,12 +271,13 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC (IcdStack, icd_stack_free)
 
 /*
  * PvManifestDeduplicator:
- * @content_to_details: (element-type utf8 IcdDetails): A map representing
- *  JSON manifests with unique content, used to detect and suppress
- *  exact duplicates.
- *  Keys are unowned strings with JSON manifest content, borrowed from
- *  the #SrtBaseJsonGraphicsModule in the #IcdDetails.
- *  Values are the #IcdDetails itself.
+ * @content_to_details: (element-type PvManifestKey PvManifestValue): A map
+ *  representing unique JSON manifests, used to detect and suppress exact
+ *  duplicates.
+ *  Manifests with a bare SONAME `library_path` are deduplicated across all
+ *  graphics stack providers; manifests whose `library_path` contains a `/`
+ *  are only deduplicated within the same graphics stack provider (and, for
+ *  relative paths, when they resolve to the same path).
  *
  * Data structure used to eliminate duplicate JSON manifests for Vulkan
  * drivers, EGL drivers and EGL external platforms.
@@ -297,12 +298,7 @@ pv_manifest_deduplicator_clear (PvManifestDeduplicator *self)
 G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC (PvManifestDeduplicator,
                                   pv_manifest_deduplicator_clear)
 
-static inline void
-pv_manifest_deduplicator_init (PvManifestDeduplicator *self)
-{
-  self->content_to_details = g_hash_table_new_full (g_str_hash, g_str_equal,
-                                                    NULL, NULL);
-}
+void pv_manifest_deduplicator_init (PvManifestDeduplicator *self);
 
 void pv_manifest_deduplicator_populate (PvManifestDeduplicator *self,
                                         IcdDetails * const *details_arr,

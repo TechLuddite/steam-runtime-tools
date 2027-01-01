@@ -86,6 +86,7 @@ compiled_tests = [
   {'name': 'adverb-sdl', 'adverb': true},
   {'name': 'bwrap', 'wrap': true},
   {'name': 'graphics-provider', 'wrap': true},
+  {'name': 'runtime-module', 'wrap': true},
   {'name': 'wrap-setup', 'wrap': true},
   {'name': 'utils'},
 ]
