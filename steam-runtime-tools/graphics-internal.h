@@ -413,6 +413,7 @@ SrtOpenXr1Runtime *srt_openxr_1_runtime_new (const gchar *json_path,
 SrtOpenXr1Runtime *srt_openxr_1_runtime_load_json (const gchar *json_path,
                                                    const gchar *json_origin,
                                                    const gchar *library_path,
+                                                   JsonObject *root_object,
                                                    JsonObject *runtime_object,
                                                    SrtLoadableIssues issues);
 SrtOpenXr1Layer *srt_openxr_1_layer_new (const char *json_path,

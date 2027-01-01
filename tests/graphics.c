@@ -2407,6 +2407,10 @@ test_icd_openxr_json_functions (Fixture *f,
 
   g_autoptr(SrtSysroot) sysroot = NULL;
   g_autoptr(SrtOpenXr1Runtime) rt = NULL;
+  g_autoptr(SrtOpenXr1Runtime) rt_replaced = NULL;
+  g_autoptr(SrtOpenXr1Runtime) rt_reloaded = NULL;
+  g_auto(GLnxTmpDir) tmp_dir = { .initialized = FALSE };
+  g_autofree char *tmp_json_path = NULL;
   g_autoptr(GError) error = NULL;
 
   g_test_message ("Entering %s", G_STRFUNC);
@@ -2435,6 +2439,259 @@ test_icd_openxr_json_functions (Fixture *f,
     g_hash_table_lookup (rt->parent.functions, "xrNegotiateLoaderRuntimeInterface"),
     ==,
     "my_xrNegotiateLoaderRuntimeInterface");
+
+  rt_replaced = srt_openxr_1_runtime_new_replace_library_path (rt,
+                                                               "/run/host/liboverrides.so");
+  g_assert_nonnull (rt_replaced);
+  assert_base_graphics_modules_similar (rt, rt_replaced, "/run/host/liboverrides.so");
+  assert_json_graphics_modules_similar (rt, rt_replaced, NULL, NULL);
+
+  glnx_mkdtemp ("openxr-json-functions-XXXXXX", 0700, &tmp_dir, &error);
+  g_assert_no_error (error);
+  tmp_json_path = g_build_filename (tmp_dir.path, "replaced.json", NULL);
+
+  g_assert_true (srt_openxr_1_runtime_write_to_file (rt_replaced, tmp_json_path, &error));
+  g_assert_no_error (error);
+
+  rt_reloaded = (SrtOpenXr1Runtime *)
+    load_manifest_from_json (SRT_TYPE_OPENXR_1_RUNTIME,
+                             f->real_root,
+                             tmp_json_path,
+                             _SRT_GRAPHICS_MANIFEST_MEMBER_OPENXR_1_RUNTIME);
+  g_assert_true (SRT_IS_OPENXR_1_RUNTIME (rt_reloaded));
+  g_assert_true (srt_openxr_1_runtime_check_error (rt_reloaded, &error));
+  g_assert_no_error (error);
+  assert_base_graphics_modules_similar (rt_replaced, rt_reloaded, NULL);
+  assert_json_graphics_modules_similar (rt_replaced, rt_reloaded, NULL, tmp_json_path);
+}
+
+static void
+assert_openxr_vendor_manifest_json (const char *path,
+                                    const char *expected_library_path)
+{
+  g_autoptr(JsonParser) parser = json_parser_new ();
+  g_autoptr(GError) error = NULL;
+  JsonNode *root_node;
+  JsonObject *root;
+  JsonObject *runtime;
+  JsonObject *functions;
+  JsonObject *top_object;
+  JsonObject *nested_object;
+  JsonArray *vendor_array;
+  JsonArray *nested_array;
+  JsonNode *null_node;
+  JsonNode *elem;
+
+  g_assert_true (json_parser_load_from_file (parser, path, &error));
+  g_assert_no_error (error);
+
+  root_node = json_parser_get_root (parser);
+  g_assert_nonnull (root_node);
+  g_assert_true (JSON_NODE_HOLDS_OBJECT (root_node));
+  root = json_node_get_object (root_node);
+
+  g_assert_cmpstr (json_object_get_string_member (root, "file_format_version"),
+                   ==, "1.0.0");
+
+  /* Top-level vendor-specific fields */
+  g_assert_true (json_object_has_member (root, "VENDOR_top_string"));
+  g_assert_cmpstr (json_object_get_string_member (root, "VENDOR_top_string"),
+                   ==, "top-value");
+  g_assert_true (json_object_has_member (root, "VENDOR_top_bool"));
+  g_assert_true (json_object_get_boolean_member (root, "VENDOR_top_bool"));
+  g_assert_true (json_object_has_member (root, "VENDOR_top_object"));
+  top_object = json_object_get_object_member (root, "VENDOR_top_object");
+  g_assert_nonnull (top_object);
+  g_assert_cmpint (json_object_get_int_member (top_object, "nested_num"), ==, 7);
+
+  /* Standard runtime fields */
+  g_assert_true (json_object_has_member (root, "runtime"));
+  runtime = json_object_get_object_member (root, "runtime");
+  g_assert_nonnull (runtime);
+  g_assert_cmpstr (json_object_get_string_member (runtime, "library_path"),
+                   ==, expected_library_path);
+  g_assert_cmpstr (json_object_get_string_member (runtime, "name"),
+                   ==, "Monado");
+  g_assert_true (json_object_has_member (runtime, "functions"));
+  functions = json_object_get_object_member (runtime, "functions");
+  g_assert_nonnull (functions);
+  g_assert_cmpstr (json_object_get_string_member (functions,
+                                                  "xrNegotiateLoaderRuntimeInterface"),
+                   ==, "my_xrNegotiateLoaderRuntimeInterface");
+
+  /* Vendor-specific fields inside "runtime" */
+  g_assert_true (json_object_has_member (runtime, "MND_libmonado_path"));
+  g_assert_cmpstr (json_object_get_string_member (runtime, "MND_libmonado_path"),
+                   ==, "../../../lib/wivrn/libmonado_wivrn.so");
+  g_assert_true (json_object_has_member (runtime, "VALVE_runtime_is_steamvr"));
+  g_assert_true (json_object_get_boolean_member (runtime, "VALVE_runtime_is_steamvr"));
+  g_assert_true (json_object_has_member (runtime, "VENDOR_disabled"));
+  g_assert_false (json_object_get_boolean_member (runtime, "VENDOR_disabled"));
+  g_assert_true (json_object_has_member (runtime, "VENDOR_int"));
+  g_assert_cmpint (json_object_get_int_member (runtime, "VENDOR_int"), ==, 42);
+  g_assert_true (json_object_has_member (runtime, "VENDOR_negative_int"));
+  g_assert_cmpint (json_object_get_int_member (runtime, "VENDOR_negative_int"), ==, -17);
+  g_assert_true (json_object_has_member (runtime, "VENDOR_double"));
+  g_assert_cmpfloat_with_epsilon (json_object_get_double_member (runtime, "VENDOR_double"),
+                                  1.5, 1e-9);
+
+  g_assert_true (json_object_has_member (runtime, "VENDOR_null"));
+  null_node = json_object_get_member (runtime, "VENDOR_null");
+  g_assert_nonnull (null_node);
+  g_assert_true (JSON_NODE_HOLDS_NULL (null_node));
+
+  g_assert_true (json_object_has_member (runtime, "VENDOR_array"));
+  vendor_array = json_object_get_array_member (runtime, "VENDOR_array");
+  g_assert_nonnull (vendor_array);
+  g_assert_cmpuint (json_array_get_length (vendor_array), ==, 5);
+  g_assert_cmpstr (json_array_get_string_element (vendor_array, 0), ==, "alpha");
+  g_assert_cmpint (json_array_get_int_element (vendor_array, 1), ==, 123);
+  g_assert_true (json_array_get_boolean_element (vendor_array, 2));
+  elem = json_array_get_element (vendor_array, 3);
+  g_assert_true (JSON_NODE_HOLDS_NULL (elem));
+  g_assert_cmpstr (json_object_get_string_member (json_array_get_object_element (vendor_array, 4),
+                                                  "in_array"),
+                   ==, "yes");
+
+  g_assert_true (json_object_has_member (runtime, "VENDOR_object"));
+  nested_object = json_object_get_object_member (runtime, "VENDOR_object");
+  g_assert_nonnull (nested_object);
+  g_assert_cmpstr (json_object_get_string_member (nested_object, "nested_str"),
+                   ==, "hello");
+  g_assert_false (json_object_get_boolean_member (nested_object, "nested_bool"));
+  nested_array = json_object_get_array_member (nested_object, "nested_array");
+  g_assert_nonnull (nested_array);
+  g_assert_cmpuint (json_array_get_length (nested_array), ==, 3);
+  g_assert_cmpint (json_array_get_int_element (nested_array, 0), ==, 1);
+  g_assert_cmpint (json_array_get_int_element (nested_array, 1), ==, 2);
+  g_assert_cmpint (json_array_get_int_element (nested_array, 2), ==, 3);
+}
+
+static void
+test_icd_openxr_json_vendor_fields (Fixture *f,
+                                    gconstpointer context)
+{
+  static const char input_json[] =
+    "{\n"
+    "  \"file_format_version\": \"1.0.0\",\n"
+    "  \"VENDOR_top_string\": \"top-value\",\n"
+    "  \"VENDOR_top_bool\": true,\n"
+    "  \"VENDOR_top_object\": {\n"
+    "    \"nested_num\": 7\n"
+    "  },\n"
+    "  \"runtime\": {\n"
+    "    \"name\": \"Monado\",\n"
+    "    \"library_path\": \"../../../lib/wivrn/libopenxr_wivrn.so\",\n"
+    "    \"functions\": {\n"
+    "      \"xrNegotiateLoaderRuntimeInterface\": \"my_xrNegotiateLoaderRuntimeInterface\"\n"
+    "    },\n"
+    "    \"MND_libmonado_path\": \"../../../lib/wivrn/libmonado_wivrn.so\",\n"
+    "    \"VALVE_runtime_is_steamvr\": true,\n"
+    "    \"VENDOR_disabled\": false,\n"
+    "    \"VENDOR_int\": 42,\n"
+    "    \"VENDOR_negative_int\": -17,\n"
+    "    \"VENDOR_double\": 1.5,\n"
+    "    \"VENDOR_null\": null,\n"
+    "    \"VENDOR_array\": [\n"
+    "      \"alpha\",\n"
+    "      123,\n"
+    "      true,\n"
+    "      null,\n"
+    "      {\n"
+    "        \"in_array\": \"yes\"\n"
+    "      }\n"
+    "    ],\n"
+    "    \"VENDOR_object\": {\n"
+    "      \"nested_str\": \"hello\",\n"
+    "      \"nested_bool\": false,\n"
+    "      \"nested_array\": [1, 2, 3]\n"
+    "    }\n"
+    "  }\n"
+    "}\n";
+  static const char replaced_library_path[] = "/run/host/lib/wivrn/libopenxr_wivrn.so";
+
+  g_auto(GLnxTmpDir) tmp_dir = { .initialized = FALSE };
+  g_autofree char *input_path = NULL;
+  g_autofree char *written_path = NULL;
+  g_autofree char *replaced_path_1 = NULL;
+  g_autofree char *replaced_path_2 = NULL;
+  g_autofree char *roundtrip_path = NULL;
+  g_autofree char *pretty_1 = NULL;
+  g_autofree char *pretty_2 = NULL;
+  g_autoptr(SrtOpenXr1Runtime) rt = NULL;
+  g_autoptr(SrtOpenXr1Runtime) rt_replaced = NULL;
+  g_autoptr(SrtOpenXr1Runtime) rt_reloaded = NULL;
+  g_autoptr(GError) error = NULL;
+
+  g_test_message ("Entering %s", G_STRFUNC);
+
+  glnx_mkdtemp ("openxr-vendor-fields-XXXXXX", 0700, &tmp_dir, &error);
+  g_assert_no_error (error);
+
+  input_path = g_build_filename (tmp_dir.path, "active_runtime.json", NULL);
+  written_path = g_build_filename (tmp_dir.path, "written.json", NULL);
+  replaced_path_1 = g_build_filename (tmp_dir.path, "replaced-1.json", NULL);
+  replaced_path_2 = g_build_filename (tmp_dir.path, "replaced-2.json", NULL);
+  roundtrip_path = g_build_filename (tmp_dir.path, "roundtrip.json", NULL);
+
+  g_assert_true (g_file_set_contents (input_path, input_json, -1, &error));
+  g_assert_no_error (error);
+
+  rt = (SrtOpenXr1Runtime *)
+    load_manifest_from_json (SRT_TYPE_OPENXR_1_RUNTIME,
+                             f->real_root,
+                             input_path,
+                             _SRT_GRAPHICS_MANIFEST_MEMBER_OPENXR_1_RUNTIME);
+  g_assert_true (SRT_IS_OPENXR_1_RUNTIME (rt));
+  g_assert_true (srt_openxr_1_runtime_check_error (rt, &error));
+  g_assert_no_error (error);
+
+  /* Direct write preserves all standard and vendor-specific fields */
+  g_assert_true (srt_openxr_1_runtime_write_to_file (rt, written_path, &error));
+  g_assert_no_error (error);
+  assert_openxr_vendor_manifest_json (written_path,
+                                      "../../../lib/wivrn/libopenxr_wivrn.so");
+
+  /* Replacing library_path preserves functions and all vendor-specific fields */
+  rt_replaced = srt_openxr_1_runtime_new_replace_library_path (rt,
+                                                               replaced_library_path);
+  g_assert_nonnull (rt_replaced);
+  assert_base_graphics_modules_similar (rt, rt_replaced, replaced_library_path);
+  assert_json_graphics_modules_similar (rt, rt_replaced, NULL, NULL);
+
+  g_assert_true (srt_openxr_1_runtime_write_to_file (rt_replaced,
+                                                     replaced_path_1,
+                                                     &error));
+  g_assert_no_error (error);
+  assert_openxr_vendor_manifest_json (replaced_path_1, replaced_library_path);
+
+  /* Release original runtime first to confirm rt_replaced owns its own refs */
+  g_clear_object (&rt);
+
+  g_assert_true (srt_openxr_1_runtime_write_to_file (rt_replaced,
+                                                     replaced_path_2,
+                                                     &error));
+  g_assert_no_error (error);
+  assert_openxr_vendor_manifest_json (replaced_path_2, replaced_library_path);
+
+  /* Reloading the written replaced manifest round-trips identically */
+  rt_reloaded = (SrtOpenXr1Runtime *)
+    load_manifest_from_json (SRT_TYPE_OPENXR_1_RUNTIME,
+                             f->real_root,
+                             replaced_path_2,
+                             _SRT_GRAPHICS_MANIFEST_MEMBER_OPENXR_1_RUNTIME);
+  g_assert_true (SRT_IS_OPENXR_1_RUNTIME (rt_reloaded));
+  g_assert_true (srt_openxr_1_runtime_check_error (rt_reloaded, &error));
+  g_assert_no_error (error);
+
+  g_assert_true (srt_openxr_1_runtime_write_to_file (rt_reloaded,
+                                                     roundtrip_path,
+                                                     &error));
+  g_assert_no_error (error);
+
+  pretty_1 = _srt_json_pretty_from_file (replaced_path_1);
+  pretty_2 = _srt_json_pretty_from_file (roundtrip_path);
+  _srt_assert_streq_diff (pretty_1, pretty_2);
 }
 
 static void
@@ -5606,6 +5863,8 @@ main (int argc,
               setup, test_icd_openxr_json, teardown);
   g_test_add ("/graphics/icd/openxr/json/functions", Fixture, NULL,
               setup, test_icd_openxr_json_functions, teardown);
+  g_test_add ("/graphics/icd/openxr/json/vendor-fields", Fixture, NULL,
+              setup, test_icd_openxr_json_vendor_fields, teardown);
   g_test_add ("/graphics/icd/openxr/json/errors", Fixture, NULL,
               setup, test_icd_openxr_json_errors, teardown);
   g_test_add ("/graphics/icd/openxr/search-paths/default", Fixture, NULL,

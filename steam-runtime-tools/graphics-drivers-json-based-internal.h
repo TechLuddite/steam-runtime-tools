@@ -129,6 +129,8 @@ struct _SrtOpenXr1Runtime
   SrtBaseJsonGraphicsModule parent;
 
   char *json_origin;
+  JsonObject *extra_root_fields;
+  JsonObject *extra_runtime_fields;
 };
 
 struct _SrtOpenXr1Layer

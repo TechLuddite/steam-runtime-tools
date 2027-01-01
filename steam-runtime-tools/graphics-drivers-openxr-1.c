@@ -139,7 +139,9 @@ srt_openxr_1_runtime_finalize (GObject *object)
 {
   SrtOpenXr1Runtime *self = SRT_OPENXR_1_RUNTIME (object);
 
-  g_free (self->json_origin);
+  g_clear_pointer (&self->json_origin, g_free);
+  g_clear_pointer (&self->extra_root_fields, json_object_unref);
+  g_clear_pointer (&self->extra_runtime_fields, json_object_unref);
 
   G_OBJECT_CLASS (srt_openxr_1_runtime_parent_class)->finalize (object);
 }
@@ -395,6 +397,49 @@ srt_openxr_1_runtime_write_to_file (SrtOpenXr1Runtime *self,
                                                        error);
 }
 
+static SrtOpenXr1Runtime *
+openxr_1_runtime_dup (SrtOpenXr1Runtime *self,
+                      const char *library_path)
+{
+  SrtBaseGraphicsModule *base;
+  SrtOpenXr1Runtime *ret;
+
+  g_return_val_if_fail (SRT_IS_OPENXR_1_RUNTIME (self), NULL);
+  g_return_val_if_fail (library_path != NULL, NULL);
+
+  base = SRT_BASE_GRAPHICS_MODULE (self);
+
+  ret = srt_openxr_1_runtime_new (self->parent.json_path,
+                                  self->json_origin,
+                                  self->parent.name,
+                                  library_path,
+                                  base->issues);
+
+  if (self->parent.functions != NULL)
+    {
+      GHashTableIter iter;
+      gpointer key;
+      gpointer value;
+
+      ret->parent.functions = g_hash_table_new_full (g_str_hash, g_str_equal,
+                                                     g_free, g_free);
+      g_hash_table_iter_init (&iter, self->parent.functions);
+
+      while (g_hash_table_iter_next (&iter, &key, &value))
+        g_hash_table_insert (ret->parent.functions,
+                             g_strdup (key),
+                             g_strdup (value));
+    }
+
+  if (self->extra_root_fields != NULL)
+    ret->extra_root_fields = json_object_ref (self->extra_root_fields);
+
+  if (self->extra_runtime_fields != NULL)
+    ret->extra_runtime_fields = json_object_ref (self->extra_runtime_fields);
+
+  return ret;
+}
+
 /**
  * srt_openxr_1_runtime_new_replace_library_path:
  * @self: A runtime
@@ -425,11 +470,9 @@ srt_openxr_1_runtime_new_replace_library_path (SrtOpenXr1Runtime *self,
   if (base->error != NULL)
     return g_object_ref (self);
 
-  return srt_openxr_1_runtime_new (self->parent.json_path,
-                                   self->json_origin,
-                                   self->parent.name,
-                                   path,
-                                   base->issues);
+  g_return_val_if_fail (path != NULL, NULL);
+
+  return openxr_1_runtime_dup (self, path);
 }
 
 static GHashTable *
@@ -455,26 +498,78 @@ load_functions_from_json (JsonObject *object)
   return functions;
 }
 
+static JsonObject *
+copy_extra_json_members (JsonObject *object,
+                         const char * const *known_members)
+{
+  g_autoptr(JsonObject) extra = NULL;
+  g_autoptr(GList) members = NULL;
+  const GList *l;
+
+  if (object == NULL)
+    return NULL;
+
+  members = json_object_get_members (object);
+
+  for (l = members; l != NULL; l = l->next)
+    {
+      const char *key = l->data;
+
+      if (g_strv_contains (known_members, key))
+        continue;
+
+      if (extra == NULL)
+        extra = json_object_new ();
+
+      json_object_set_member (extra, key, json_object_dup_member (object, key));
+    }
+
+  return g_steal_pointer (&extra);
+}
+
 SrtOpenXr1Runtime *
 srt_openxr_1_runtime_load_json (const gchar *json_path,
                                 const gchar *json_origin,
                                 const gchar *library_path,
+                                JsonObject *root_object,
                                 JsonObject *runtime_object,
                                 SrtLoadableIssues issues)
 {
-  SrtOpenXr1Runtime *rt = NULL;
+  static const char * const known_root_members[] = {
+    "file_format_version",
+    _SRT_GRAPHICS_MANIFEST_MEMBER_OPENXR_1_RUNTIME,
+    NULL,
+  };
+  static const char * const known_runtime_members[] = {
+    "functions",
+    "library_path",
+    "name",
+    NULL,
+  };
+  g_autoptr(SrtOpenXr1Runtime) rt = NULL;
+  JsonNode *functions_node = NULL;
   JsonObject *functions_obj = NULL;
   const char *name;
+
+  g_return_val_if_fail (runtime_object != NULL, NULL);
 
   name = json_object_get_string_member_with_default (runtime_object, "name", NULL);
 
   rt = srt_openxr_1_runtime_new (json_path, json_origin,
                                  name, library_path, issues);
 
-  if (json_object_has_member (runtime_object, "functions"))
-    functions_obj = json_object_get_object_member (runtime_object, "functions");
+  functions_node = json_object_get_member (runtime_object, "functions");
+
+  if (functions_node != NULL && JSON_NODE_HOLDS_OBJECT (functions_node))
+    functions_obj = json_node_get_object (functions_node);
+
   if (functions_obj != NULL)
     rt->parent.functions = load_functions_from_json (functions_obj);
+
+  rt->extra_root_fields = copy_extra_json_members (root_object,
+                                                   known_root_members);
+  rt->extra_runtime_fields = copy_extra_json_members (runtime_object,
+                                                      known_runtime_members);
 
   return g_steal_pointer (&rt);
 }

@@ -271,6 +271,36 @@ maybe_emit_instance_extensions (JsonBuilder *builder,
   json_builder_end_array (builder);
 }
 
+/*
+ * maybe_emit_extra_json_members:
+ * @builder: must have called json_builder_begin_object()
+ * @extra_fields: (nullable): Extra JSON object members to emit verbatim
+ *
+ * If @extra_fields is non-%NULL, emit each of its members into the current
+ * JSON object in @builder.
+ */
+static void
+maybe_emit_extra_json_members (JsonBuilder *builder,
+                               JsonObject *extra_fields)
+{
+  g_autoptr(GList) members = NULL;
+  const GList *l;
+
+  if (extra_fields == NULL)
+    return;
+
+  members = json_object_get_members (extra_fields);
+
+  for (l = members; l != NULL; l = l->next)
+    {
+      const char *member_name = l->data;
+      JsonNode *copy = json_object_dup_member (extra_fields, member_name);
+
+      json_builder_set_member_name (builder, member_name);
+      json_builder_add_value (builder, copy);
+    }
+}
+
 /* See srt_egl_icd_write_to_file(), srt_vulkan_icd_write_to_file() and
  * srt_vulkan_layer_write_to_file() */
 gboolean
@@ -579,8 +609,16 @@ _srt_base_json_graphics_module_write_to_file (SrtBaseJsonGraphicsModule *self,
                     }
                   json_builder_end_object (builder);
                 }
+
+              if (which == SRT_TYPE_OPENXR_1_RUNTIME)
+                maybe_emit_extra_json_members (builder,
+                                               SRT_OPENXR_1_RUNTIME (self)->extra_runtime_fields);
             }
           json_builder_end_object (builder);
+
+          if (which == SRT_TYPE_OPENXR_1_RUNTIME)
+            maybe_emit_extra_json_members (builder,
+                                           SRT_OPENXR_1_RUNTIME (self)->extra_root_fields);
         }
     }
   json_builder_end_object (builder);
@@ -1239,7 +1277,7 @@ out:
         {
           rt = srt_openxr_1_runtime_load_json (resolved_filename,
                                                filename, library_path,
-                                               member_object, issues);
+                                               object, member_object, issues);
         }
       else
         {
