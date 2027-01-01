@@ -207,6 +207,42 @@ append_preload_unsupported_token (PvWrapContext *context,
                            flags);
 }
 
+static gboolean
+is_gamemodeauto_basename (const char *base)
+{
+  return (g_str_equal (base, "libgamemodeauto.so")
+          || g_str_equal (base, "libgamemodeauto.so.0")
+          || g_str_has_prefix (base, "libgamemodeauto.so.0."));
+}
+
+static gboolean
+is_gamemode_client_basename (const char *base)
+{
+  return (g_str_equal (base, "libgamemode.so")
+          || g_str_equal (base, "libgamemode.so.0")
+          || g_str_has_prefix (base, "libgamemode.so.0."));
+}
+
+static gboolean
+runtime_has_preload_library (PvWrapContext *context,
+                             const char *preload,
+                             PvAppendPreloadFlags flags)
+{
+  if (flags & PV_APPEND_PRELOAD_FLAGS_IN_UNIT_TESTS)
+    {
+      /* Mock implementation for unit tests: behave as though the
+       * container has everything except libfakeroot/libfakechroot
+       * and libgamemode/libgamemodeauto. */
+      return (!g_str_has_prefix (preload, "libfake")
+              && !g_str_has_prefix (preload, "libgamemode"));
+    }
+
+  if (context->runtime != NULL)
+    return pv_runtime_has_library (context->runtime, preload);
+
+  return FALSE;
+}
+
 /*
  * Deal with a LD_PRELOAD or LD_AUDIT module that contains tokens whose
  * expansion is ABI-dependent but otherwise fixed. We do these by
@@ -216,8 +252,10 @@ append_preload_unsupported_token (PvWrapContext *context,
  * to using a different glibc.
  *
  * Arguments are the same as for pv_wrap_append_preload().
+ *
+ * Returns: %TRUE if the module was found for at least one architecture
  */
-static void
+static gboolean
 append_preload_per_architecture (PvWrapContext *context,
                                  GPtrArray *argv,
                                  PvPreloadVariableIndex which,
@@ -226,6 +264,7 @@ append_preload_per_architecture (PvWrapContext *context,
 {
   g_autoptr(SrtSystemInfo) system_info = srt_system_info_new (NULL);
   gsize n_supported_architectures = context->options.architectures->len;
+  gboolean found_any = FALSE;
   gsize i;
 
   for (i = 0; i < n_supported_architectures; i++)
@@ -310,6 +349,7 @@ append_preload_per_architecture (PvWrapContext *context,
                                    path,
                                    arch_quark,
                                    flags);
+          found_any = TRUE;
         }
       else
         {
@@ -317,31 +357,18 @@ append_preload_per_architecture (PvWrapContext *context,
                   multiarch_tuple, preload);
         }
     }
+
+  return found_any;
 }
 
-static void
+static gboolean
 append_preload_basename (PvWrapContext *context,
                          GPtrArray *argv,
                          PvPreloadVariableIndex which,
                          const char *preload,
                          PvAppendPreloadFlags flags)
 {
-  gboolean runtime_has_library = FALSE;
-
-  if (context->runtime != NULL)
-    runtime_has_library = pv_runtime_has_library (context->runtime, preload);
-
-  if (flags & PV_APPEND_PRELOAD_FLAGS_IN_UNIT_TESTS)
-    {
-      /* Mock implementation for unit tests: behave as though the
-       * container has everything except libfakeroot/libfakechroot. */
-      if (g_str_has_prefix (preload, "libfake"))
-        runtime_has_library = FALSE;
-      else
-        runtime_has_library = TRUE;
-    }
-
-  if (runtime_has_library)
+  if (runtime_has_preload_library (context, preload, flags))
     {
       /* If the library exists in the container runtime or in the
        * stack we imported from the graphics provider, e.g.
@@ -363,6 +390,7 @@ append_preload_basename (PvWrapContext *context,
                                preload,
                                0,     /* unspecified architecture */
                                flags);
+      return TRUE;
     }
   else
     {
@@ -373,12 +401,118 @@ append_preload_basename (PvWrapContext *context,
       g_debug ("Did not find \"%s\" in runtime or graphics stack provider, "
                "splitting architectures",
                preload);
-      append_preload_per_architecture (context,
-                                       argv,
-                                       which,
-                                       preload,
-                                       flags);
+      return append_preload_per_architecture (context,
+                                              argv,
+                                              which,
+                                              preload,
+                                              flags);
     }
+}
+
+/*
+ * libgamemodeauto.so.0 does not link against libgamemode.so.0 via DT_NEEDED;
+ * instead its constructor calls dlopen("libgamemode.so.0", RTLD_NOW) with a
+ * fallback to dlopen("libgamemode.so", RTLD_NOW). Inside a container whose
+ * /usr is the Steam Runtime, ld.so cannot find the host's libgamemode.so.0
+ * unless we also preload it alongside libgamemodeauto.so.0 so that dlopen()
+ * resolves it from the process's already-loaded link map by DT_SONAME.
+ *
+ * Returns: %TRUE if libgamemode is already available in the runtime or was
+ *  successfully appended to @argv
+ */
+static gboolean
+append_gamemode_companion (PvWrapContext *context,
+                           GPtrArray *argv,
+                           const char *preload,
+                           SrtLoadableKind kind,
+                           SrtLoadableFlags loadable_flags,
+                           PvAppendPreloadFlags flags)
+{
+  static const char * const companion_names[] = {
+    "libgamemode.so.0",
+    "libgamemode.so",
+  };
+  gsize i;
+
+  if (kind == SRT_LOADABLE_KIND_BASENAME)
+    {
+      for (i = 0; i < G_N_ELEMENTS (companion_names); i++)
+        {
+          const char *companion = companion_names[i];
+
+          if (runtime_has_preload_library (context, companion, flags))
+            {
+              g_debug ("Runtime or graphics stack provider already has \"%s\" "
+                       "for \"%s\"",
+                       companion, preload);
+              return TRUE;
+            }
+
+          if (append_preload_per_architecture (context,
+                                               argv,
+                                               PV_PRELOAD_VARIABLE_INDEX_LD_PRELOAD,
+                                               companion,
+                                               flags))
+            return TRUE;
+        }
+    }
+  else if (kind == SRT_LOADABLE_KIND_PATH)
+    {
+      g_autofree gchar *dir = NULL;
+
+      if (loadable_flags & (SRT_LOADABLE_FLAGS_ORIGIN
+                            | SRT_LOADABLE_FLAGS_UNKNOWN_TOKENS))
+        return FALSE;
+
+      dir = g_path_get_dirname (preload);
+
+      if (loadable_flags & SRT_LOADABLE_FLAGS_ABI_DEPENDENT)
+        {
+          for (i = 0; i < G_N_ELEMENTS (companion_names); i++)
+            {
+              g_autofree gchar *companion = g_build_filename (dir,
+                                                              companion_names[i],
+                                                              NULL);
+
+              if (append_preload_per_architecture (context,
+                                                   argv,
+                                                   PV_PRELOAD_VARIABLE_INDEX_LD_PRELOAD,
+                                                   companion,
+                                                   flags))
+                return TRUE;
+            }
+        }
+      else if (preload[0] == '/')
+        {
+          for (i = 0; i < G_N_ELEMENTS (companion_names); i++)
+            {
+              g_autofree gchar *companion = g_build_filename (dir,
+                                                              companion_names[i],
+                                                              NULL);
+
+              if (_srt_sysroot_test (context->current_root,
+                                     companion,
+                                     SRT_RESOLVE_FLAGS_MUST_BE_REGULAR,
+                                     NULL))
+                {
+                  g_autofree gchar *export_path = export_path_for_preload (context, companion);
+
+                  g_debug ("Found GameMode companion library \"%s\" for \"%s\"",
+                           companion, preload);
+                  append_preload_internal (context,
+                                           argv,
+                                           PV_PRELOAD_VARIABLE_INDEX_LD_PRELOAD,
+                                           export_path,
+                                           companion,
+                                           0,   /* unspecified architecture */
+                                           flags);
+                  return TRUE;
+                }
+            }
+        }
+    }
+
+  return FALSE;
 }
 
 /**
@@ -391,6 +525,8 @@ append_preload_basename (PvWrapContext *context,
  *  or basename of a preloadable module to be found in the standard
  *  library search path
  * @flags: Flags to adjust behaviour
+ * @have_gamemode_client: (inout): Whether a `libgamemode.so*` client library
+ *  is already accounted for
  *
  * Adjust @preload to be valid for the container and append it
  * to @argv.
@@ -400,15 +536,18 @@ pv_wrap_append_preload (PvWrapContext *context,
                         GPtrArray *argv,
                         PvPreloadVariableIndex which,
                         const char *preload,
-                        PvAppendPreloadFlags flags)
+                        PvAppendPreloadFlags flags,
+                        gboolean *have_gamemode_client)
 {
   SrtLoadableKind kind;
   SrtLoadableFlags loadable_flags;
   const char *variable;
+  gboolean added = FALSE;
 
   g_return_if_fail (preload != NULL);
   g_return_if_fail (which >= 0);
   g_return_if_fail (which < G_N_ELEMENTS (pv_preload_variables));
+  g_return_if_fail (have_gamemode_client != NULL);
 
   variable = pv_preload_variables[which].variable;
 
@@ -433,11 +572,11 @@ pv_wrap_append_preload (PvWrapContext *context,
       case SRT_LOADABLE_KIND_BASENAME:
         /* Basenames can't have dynamic string tokens. */
         g_warn_if_fail ((loadable_flags & SRT_LOADABLE_FLAGS_DYNAMIC_TOKENS) == 0);
-        append_preload_basename (context,
-                                 argv,
-                                 which,
-                                 preload,
-                                 flags);
+        added = append_preload_basename (context,
+                                         argv,
+                                         which,
+                                         preload,
+                                         flags);
         break;
 
       case SRT_LOADABLE_KIND_PATH:
@@ -450,16 +589,17 @@ pv_wrap_append_preload (PvWrapContext *context,
                                               which,
                                               preload,
                                               flags);
+            added = TRUE;
           }
         else if (loadable_flags & SRT_LOADABLE_FLAGS_ABI_DEPENDENT)
           {
             g_debug ("Found $LIB or $PLATFORM in \"%s\", splitting architectures",
                      preload);
-            append_preload_per_architecture (context,
-                                             argv,
-                                             which,
-                                             preload,
-                                             flags);
+            added = append_preload_per_architecture (context,
+                                                     argv,
+                                                     which,
+                                                     preload,
+                                                     flags);
           }
         else
           {
@@ -475,6 +615,7 @@ pv_wrap_append_preload (PvWrapContext *context,
                                      preload,
                                      0,   /* unspecified architecture */
                                      flags);
+            added = TRUE;
           }
         break;
 
@@ -487,6 +628,20 @@ pv_wrap_append_preload (PvWrapContext *context,
         g_warning ("Ignoring invalid loadable module \"%s\"", preload);
 
         break;
+    }
+
+  if (added
+      && which == PV_PRELOAD_VARIABLE_INDEX_LD_PRELOAD
+      && !*have_gamemode_client
+      && is_gamemodeauto_basename (glnx_basename (preload)))
+    {
+      if (append_gamemode_companion (context,
+                                     argv,
+                                     preload,
+                                     kind,
+                                     loadable_flags,
+                                     flags))
+        *have_gamemode_client = TRUE;
     }
 }
 
@@ -508,6 +663,7 @@ pv_wrap_append_preloads (PvWrapContext *context,
                          gsize n_inputs,
                          PvAppendPreloadFlags flags)
 {
+  gboolean have_gamemode_client = FALSE;
   gsize i;
 
   g_return_if_fail (PV_IS_WRAP_CONTEXT (context));
@@ -524,10 +680,24 @@ pv_wrap_append_preloads (PvWrapContext *context,
     {
       const WrapPreloadModule *input = inputs + i;
 
+      if (input->which == PV_PRELOAD_VARIABLE_INDEX_LD_PRELOAD
+          && input->preload != NULL
+          && is_gamemode_client_basename (glnx_basename (input->preload)))
+        {
+          have_gamemode_client = TRUE;
+          break;
+        }
+    }
+
+  for (i = 0; i < n_inputs; i++)
+    {
+      const WrapPreloadModule *input = inputs + i;
+
       pv_wrap_append_preload (context,
                               argv,
                               input->which,
                               input->preload,
-                              flags);
+                              flags,
+                              &have_gamemode_client);
     }
 }

@@ -454,7 +454,7 @@ typedef struct
   const char *warning;
   const char *touch[2];
   const char *touch_i386[2];
-  const char *expected[2];
+  const char *expected[4];
   const ExpectedPreloadExports expected_exports[6];
   bool only_if_x86 : 1;
 } PreloadTest;
@@ -697,6 +697,88 @@ static const PreloadTest ld_preload_tests[] =
     .expected = {
       "/path/to/@PRIMARY_LIB@/libfakeroot.so:abi=@PRIMARY_ABI@",
       "i386:/path/to/" MOCK_LIB_32 "/libfakeroot.so:abi=" SRT_ABI_I386,
+    },
+  },
+  {
+    /* libgamemodeauto.so.0 dlopens libgamemode.so.0 at runtime without a
+     * DT_NEEDED entry, so pressure-vessel must also import libgamemode.so.0 */
+    .input = { "libgamemodeauto.so.0" },
+    .expected = {
+      "/path/to/@PRIMARY_LIB@/libgamemodeauto.so.0:abi=@PRIMARY_ABI@",
+      "i386:/path/to/" MOCK_LIB_32 "/libgamemodeauto.so.0:abi=" SRT_ABI_I386,
+      "/path/to/@PRIMARY_LIB@/libgamemode.so.0:abi=@PRIMARY_ABI@",
+      "i386:/path/to/" MOCK_LIB_32 "/libgamemode.so.0:abi=" SRT_ABI_I386,
+    },
+  },
+  {
+    .input = { "/usr/${LIB}/libgamemodeauto.so.0" },
+    .touch = {
+      "/usr/@PRIMARY_LIB@/libgamemodeauto.so.0",
+      "/usr/@PRIMARY_LIB@/libgamemode.so.0",
+    },
+    .touch_i386 = {
+      "/usr/" MOCK_LIB_32 "/libgamemodeauto.so.0",
+      "/usr/" MOCK_LIB_32 "/libgamemode.so.0",
+    },
+    .expected = {
+      "/usr/@PRIMARY_LIB@/libgamemodeauto.so.0:abi=@PRIMARY_ABI@",
+      "i386:/usr/" MOCK_LIB_32 "/libgamemodeauto.so.0:abi=" SRT_ABI_I386,
+      "/usr/@PRIMARY_LIB@/libgamemode.so.0:abi=@PRIMARY_ABI@",
+      "i386:/usr/" MOCK_LIB_32 "/libgamemode.so.0:abi=" SRT_ABI_I386,
+    },
+  },
+  {
+    .input = { "/opt/gamemode/libgamemodeauto.so.0" },
+    .touch = {
+      "=",
+      "/opt/gamemode/libgamemode.so.0",
+    },
+    .expected = {
+      "=",
+      "/opt/gamemode/libgamemode.so.0",
+    },
+    .expected_exports = {
+      { "=", EXPORT_VISIBLE },
+      { "/opt", EXPORT_NONE },
+      { "/opt/gamemode", EXPORT_VISIBLE },
+      { "/opt/gamemode/libgamemode.so.0", EXPORT_VISIBLE },
+    },
+  },
+  {
+    /* When libgamemodeauto.so.0 and libgamemode.so.0 live directly in $HOME,
+     * export only the two files, not $HOME itself */
+    .input = { "/home/me/libgamemodeauto.so.0" },
+    .touch = {
+      "=",
+      "/home/me/libgamemode.so.0",
+    },
+    .expected = {
+      "=",
+      "/home/me/libgamemode.so.0",
+    },
+    .expected_exports = {
+      { "=", EXPORT_VISIBLE },
+      { "/home/me/libgamemode.so.0", EXPORT_VISIBLE },
+      { "/home", EXPORT_NONE },
+      { "/home/me", EXPORT_NONE },
+    },
+  },
+  {
+    /* If libgamemode.so.0 is already in LD_PRELOAD, do not add a duplicate */
+    .input = { "libgamemodeauto.so.0", "libgamemode.so.0" },
+    .expected = {
+      "/path/to/@PRIMARY_LIB@/libgamemodeauto.so.0:abi=@PRIMARY_ABI@",
+      "i386:/path/to/" MOCK_LIB_32 "/libgamemodeauto.so.0:abi=" SRT_ABI_I386,
+      "/path/to/@PRIMARY_LIB@/libgamemode.so.0:abi=@PRIMARY_ABI@",
+      "i386:/path/to/" MOCK_LIB_32 "/libgamemode.so.0:abi=" SRT_ABI_I386,
+    },
+  },
+  {
+    /* Only LD_PRELOAD (not LD_AUDIT) should pull in libgamemode.so.0 */
+    .input = { "a:libgamemodeauto.so.0" },
+    .expected = {
+      "a:/path/to/@PRIMARY_LIB@/libgamemodeauto.so.0:abi=@PRIMARY_ABI@",
+      "i386:a:/path/to/" MOCK_LIB_32 "/libgamemodeauto.so.0:abi=" SRT_ABI_I386,
     },
   },
   {
@@ -3090,6 +3172,269 @@ test_remap_ld_preload_flatpak (Fixture *f,
     }
 }
 
+static void
+test_remap_ld_preload_gamemode (Fixture *f,
+                                gconstpointer context)
+{
+  g_autoptr(GError) local_error = NULL;
+  gboolean expect_i386 = fixture_has_arch (f, SRT_ABI_I386);
+
+  fixture_create_exports (f);
+  fixture_create_runtime (f, PV_RUNTIME_FLAGS_NONE);
+  g_assert_nonnull (f->context->runtime);
+
+  /* Concrete path in /usr/lib with sibling libgamemode.so.0 */
+  {
+    g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func (g_free);
+    WrapPreloadModule modules[] = {
+      {
+        .which = PV_PRELOAD_VARIABLE_INDEX_LD_PRELOAD,
+        .preload = g_strdup ("/usr/lib/libgamemodeauto.so.0"),
+      },
+    };
+    g_autofree gchar *auto_path = g_build_filename (f->mock_host->path,
+                                                    "usr", "lib",
+                                                    "libgamemodeauto.so.0",
+                                                    NULL);
+    g_autofree gchar *client_path = g_build_filename (f->mock_host->path,
+                                                      "usr", "lib",
+                                                      "libgamemode.so.0",
+                                                      NULL);
+    g_autofree gchar *dir = g_path_get_dirname (auto_path);
+
+    glnx_shutil_mkdir_p_at (AT_FDCWD, dir, 0755, NULL, &local_error);
+    g_assert_no_error (local_error);
+    g_file_set_contents (auto_path, "", 0, &local_error);
+    g_assert_no_error (local_error);
+    g_file_set_contents (client_path, "", 0, &local_error);
+    g_assert_no_error (local_error);
+
+    pv_wrap_append_preloads (f->context,
+                             argv,
+                             modules,
+                             G_N_ELEMENTS (modules),
+                             PV_APPEND_PRELOAD_FLAGS_IN_UNIT_TESTS);
+
+    g_assert_cmpuint (argv->len, ==, 2);
+    g_assert_cmpstr (g_ptr_array_index (argv, 0), ==,
+                     "--ld-preload=/run/host/usr/lib/libgamemodeauto.so.0");
+    g_assert_cmpstr (g_ptr_array_index (argv, 1), ==,
+                     "--ld-preload=/run/host/usr/lib/libgamemode.so.0");
+
+    wrap_preload_module_clear (&modules[0]);
+  }
+
+  /* Concrete path with NO sibling libgamemode.so.0 / libgamemode.so must not
+   * emit a nonexistent companion path */
+  {
+    g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func (g_free);
+    WrapPreloadModule modules[] = {
+      {
+        .which = PV_PRELOAD_VARIABLE_INDEX_LD_PRELOAD,
+        .preload = g_strdup ("/opt/gamemode-only-auto/libgamemodeauto.so.0"),
+      },
+    };
+    g_autofree gchar *auto_path = g_build_filename (f->mock_host->path,
+                                                    "opt", "gamemode-only-auto",
+                                                    "libgamemodeauto.so.0",
+                                                    NULL);
+    g_autofree gchar *dir = g_path_get_dirname (auto_path);
+
+    glnx_shutil_mkdir_p_at (AT_FDCWD, dir, 0755, NULL, &local_error);
+    g_assert_no_error (local_error);
+    g_file_set_contents (auto_path, "", 0, &local_error);
+    g_assert_no_error (local_error);
+
+    pv_wrap_append_preloads (f->context,
+                             argv,
+                             modules,
+                             G_N_ELEMENTS (modules),
+                             PV_APPEND_PRELOAD_FLAGS_IN_UNIT_TESTS);
+
+    g_assert_cmpuint (argv->len, ==, 1);
+    g_assert_cmpstr (g_ptr_array_index (argv, 0), ==,
+                     "--ld-preload=/opt/gamemode-only-auto/libgamemodeauto.so.0");
+
+    wrap_preload_module_clear (&modules[0]);
+  }
+
+  /* Concrete path with only unversioned sibling libgamemode.so falls back to
+   * libgamemode.so (matching gamemode_client.h) */
+  {
+    g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func (g_free);
+    WrapPreloadModule modules[] = {
+      {
+        .which = PV_PRELOAD_VARIABLE_INDEX_LD_PRELOAD,
+        .preload = g_strdup ("/opt/gamemode-unversioned/libgamemodeauto.so"),
+      },
+    };
+    g_autofree gchar *auto_path = g_build_filename (f->mock_host->path,
+                                                    "opt", "gamemode-unversioned",
+                                                    "libgamemodeauto.so",
+                                                    NULL);
+    g_autofree gchar *client_path = g_build_filename (f->mock_host->path,
+                                                      "opt", "gamemode-unversioned",
+                                                      "libgamemode.so",
+                                                      NULL);
+    g_autofree gchar *dir = g_path_get_dirname (auto_path);
+
+    glnx_shutil_mkdir_p_at (AT_FDCWD, dir, 0755, NULL, &local_error);
+    g_assert_no_error (local_error);
+    g_file_set_contents (auto_path, "", 0, &local_error);
+    g_assert_no_error (local_error);
+    g_file_set_contents (client_path, "", 0, &local_error);
+    g_assert_no_error (local_error);
+
+    pv_wrap_append_preloads (f->context,
+                             argv,
+                             modules,
+                             G_N_ELEMENTS (modules),
+                             PV_APPEND_PRELOAD_FLAGS_IN_UNIT_TESTS);
+
+    g_assert_cmpuint (argv->len, ==, 2);
+    g_assert_cmpstr (g_ptr_array_index (argv, 0), ==,
+                     "--ld-preload=/opt/gamemode-unversioned/libgamemodeauto.so");
+    g_assert_cmpstr (g_ptr_array_index (argv, 1), ==,
+                     "--ld-preload=/opt/gamemode-unversioned/libgamemode.so");
+
+    wrap_preload_module_clear (&modules[0]);
+  }
+
+  /* Duplicate libgamemodeauto.so.0 entries only add libgamemode.so.0 once */
+  {
+    g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func (g_free);
+    WrapPreloadModule modules[] = {
+      {
+        .which = PV_PRELOAD_VARIABLE_INDEX_LD_PRELOAD,
+        .preload = g_strdup ("libgamemodeauto.so.0"),
+      },
+      {
+        .which = PV_PRELOAD_VARIABLE_INDEX_LD_PRELOAD,
+        .preload = g_strdup ("libgamemodeauto.so.0"),
+      },
+    };
+    gsize per_arch = expect_i386 ? 2 : 1;
+
+    pv_wrap_append_preloads (f->context,
+                             argv,
+                             modules,
+                             G_N_ELEMENTS (modules),
+                             PV_APPEND_PRELOAD_FLAGS_IN_UNIT_TESTS);
+
+    /* 2x libgamemodeauto.so.0 + 1x libgamemode.so.0 */
+    g_assert_cmpuint (argv->len, ==, 3 * per_arch);
+
+    for (gsize i = 0; i < G_N_ELEMENTS (modules); i++)
+      wrap_preload_module_clear (&modules[i]);
+  }
+
+  /* Non-mocked PvRuntime check: if the runtime already provides both
+   * libgamemodeauto.so.0 and libgamemode.so.0, pass through as-is without
+   * importing from host */
+  {
+    g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func (g_free);
+    WrapPreloadModule modules[] = {
+      {
+        .which = PV_PRELOAD_VARIABLE_INDEX_LD_PRELOAD,
+        .preload = g_strdup ("libgamemodeauto.so.0"),
+      },
+    };
+    g_autofree gchar *rt_dir = g_build_filename (f->mock_runtime,
+                                                 "lib", "arm-linux-gnueabihf",
+                                                 NULL);
+    g_autofree gchar *rt_auto = g_build_filename (rt_dir,
+                                                  "libgamemodeauto.so.0",
+                                                  NULL);
+    g_autofree gchar *rt_client = g_build_filename (rt_dir,
+                                                    "libgamemode.so.0",
+                                                    NULL);
+
+    glnx_shutil_mkdir_p_at (AT_FDCWD, rt_dir, 0755, NULL, &local_error);
+    g_assert_no_error (local_error);
+    g_file_set_contents (rt_auto, "", 0, &local_error);
+    g_assert_no_error (local_error);
+    g_file_set_contents (rt_client, "", 0, &local_error);
+    g_assert_no_error (local_error);
+
+    pv_wrap_append_preloads (f->context,
+                             argv,
+                             modules,
+                             G_N_ELEMENTS (modules),
+                             PV_APPEND_PRELOAD_FLAGS_NONE);
+
+    g_assert_cmpuint (argv->len, ==, 1);
+    g_assert_cmpstr (g_ptr_array_index (argv, 0), ==,
+                     "--ld-preload=libgamemodeauto.so.0");
+
+    wrap_preload_module_clear (&modules[0]);
+  }
+
+  /* Non-mocked host check: if the host has both libgamemodeauto.so.0 and
+   * libgamemode.so.0 installed for the primary architecture, verify that
+   * real srt_system_info_check_library() resolution imports both into the
+   * container when the mock runtime does not contain them */
+  {
+    g_autoptr(SrtSystemInfo) info = srt_system_info_new (NULL);
+    g_autoptr(SrtLibrary) auto_details = NULL;
+    g_autoptr(SrtLibrary) client_details = NULL;
+    const char *primary_tuple = g_quark_to_string (f->primary_abi);
+
+    srt_system_info_check_library (info, primary_tuple,
+                                   "libgamemodeauto.so.0", &auto_details);
+    srt_system_info_check_library (info, primary_tuple,
+                                   "libgamemode.so.0", &client_details);
+
+    if (srt_library_get_absolute_path (auto_details) != NULL
+        && srt_library_get_absolute_path (client_details) != NULL)
+      {
+        g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func (g_free);
+        WrapPreloadModule modules[] = {
+          {
+            .which = PV_PRELOAD_VARIABLE_INDEX_LD_PRELOAD,
+            .preload = g_strdup ("libgamemodeauto.so.0"),
+          },
+        };
+        g_autofree gchar *rt_auto = g_build_filename (f->mock_runtime,
+                                                      "lib", "arm-linux-gnueabihf",
+                                                      "libgamemodeauto.so.0",
+                                                      NULL);
+        g_autofree gchar *rt_client = g_build_filename (f->mock_runtime,
+                                                        "lib", "arm-linux-gnueabihf",
+                                                        "libgamemode.so.0",
+                                                        NULL);
+        gboolean saw_auto = FALSE;
+        gboolean saw_client = FALSE;
+        g_autofree gchar *abi_suffix = g_strdup_printf (":abi=%s", primary_tuple);
+
+        /* Remove the mock runtime entries from the previous sub-check */
+        g_assert_no_errno (unlink (rt_auto));
+        g_assert_no_errno (unlink (rt_client));
+
+        pv_wrap_append_preloads (f->context,
+                                 argv,
+                                 modules,
+                                 G_N_ELEMENTS (modules),
+                                 PV_APPEND_PRELOAD_FLAGS_NONE);
+
+        for (gsize i = 0; i < argv->len; i++)
+          {
+            const char *arg = g_ptr_array_index (argv, i);
+
+            if (strstr (arg, "/libgamemodeauto.so.0") != NULL
+                && g_str_has_suffix (arg, abi_suffix))
+              saw_auto = TRUE;
+            else if (strstr (arg, "/libgamemode.so.0") != NULL
+                     && g_str_has_suffix (arg, abi_suffix))
+              saw_client = TRUE;
+          }
+
+        g_assert_true (saw_auto);
+        g_assert_true (saw_client);
+        wrap_preload_module_clear (&modules[0]);
+      }
+  }
+}
+
 /*
  * In addition to testing the rare case where there's no runtime,
  * this one also exercises --remove-game-overlay.
@@ -3596,6 +3941,12 @@ main (int argc,
               setup_ld_preload, test_remap_ld_preload_no_runtime, teardown);
   g_test_add ("/remap-ld-preload-flatpak-no-runtime", Fixture, &default_config,
               setup_ld_preload, test_remap_ld_preload_flatpak_no_runtime, teardown);
+  g_test_add ("/remap-ld-preload/gamemode", Fixture, &default_config,
+              setup, test_remap_ld_preload_gamemode, teardown);
+  g_test_add ("/aarch64/remap-ld-preload/gamemode", Fixture, &aarch64_config,
+              setup, test_remap_ld_preload_gamemode, teardown);
+  g_test_add ("/x86/remap-ld-preload/gamemode", Fixture, &x86_config,
+              setup, test_remap_ld_preload_gamemode, teardown);
   g_test_add ("/supported-archs", Fixture, NULL,
               setup, test_supported_archs, teardown);
   g_test_add ("/use-home/shared/default", Fixture, &default_config,
