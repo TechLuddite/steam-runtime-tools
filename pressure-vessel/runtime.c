@@ -110,6 +110,7 @@ struct _PvRuntime
   gchar *source_files;          /* either source or that + "/files" */
   const gchar *pv_prefix;
   SrtFileLock *runtime_lock;
+  SrtFileLock *ldso_lock;
   GStrv original_environ;
 
   const SrtKnownArchitecture *adverb_architecture;
@@ -123,6 +124,7 @@ struct _PvRuntime
   SrtSysroot *real_root;
   SrtSysroot *host_root;
   gchar *tmpdir;
+  gchar *flatpak_ldso_dir;
   gchar *overrides;
   const gchar *overrides_in_container;
   gchar *container_access;
@@ -1121,24 +1123,29 @@ pv_runtime_maybe_garbage_collect_subdir (const char *description,
 }
 
 static gboolean
-pv_runtime_garbage_collect (PvRuntime *self,
-                            SrtFileLock *variable_dir_lock,
-                            GError **error)
+pv_runtime_garbage_collect_dir (PvRuntime *self,
+                                const char *description,
+                                const char *dir_path,
+                                int dir_fd,
+                                SrtFileLock *dir_lock,
+                                GError **error)
 {
   g_auto(SrtDirIter) iter = SRT_DIR_ITER_CLEARED;
   G_GNUC_UNUSED g_autoptr(SrtProfilingTimer) timer = NULL;
 
   g_return_val_if_fail (PV_IS_RUNTIME (self), FALSE);
-  g_return_val_if_fail (self->variable_dir != NULL, FALSE);
+  g_return_val_if_fail (description != NULL, FALSE);
+  g_return_val_if_fail (dir_path != NULL, FALSE);
+  g_return_val_if_fail (dir_fd >= 0, FALSE);
   g_return_val_if_fail (error == NULL || *error == NULL, FALSE);
   /* We don't actually *use* this: it just acts as an assertion that
    * we are holding the lock on the parent directory. */
-  g_return_val_if_fail (variable_dir_lock != NULL, FALSE);
+  g_return_val_if_fail (dir_lock != NULL, FALSE);
 
-  timer = _srt_profiling_start ("Cleaning up temporary runtimes in %s",
-                                self->variable_dir);
+  timer = _srt_profiling_start ("Cleaning up %s directories in %s",
+                                description, dir_path);
 
-  if (!_srt_dir_iter_init_at (&iter, AT_FDCWD, self->variable_dir,
+  if (!_srt_dir_iter_init_at (&iter, dir_fd, ".",
                               (SRT_DIR_ITER_FLAGS_FOLLOW
                                | SRT_DIR_ITER_FLAGS_ENSURE_DTYPE),
                               self->arbitrary_dirent_order,
@@ -1169,24 +1176,41 @@ pv_runtime_garbage_collect (PvRuntime *self,
           case DT_UNKNOWN:
           default:
             g_debug ("Ignoring %s/%s: not a directory",
-                     self->variable_dir, dent->d_name);
+                     dir_path, dent->d_name);
             continue;
         }
 
       if (!g_str_has_prefix (dent->d_name, "tmp-"))
         {
           g_debug ("Ignoring %s/%s: not tmp-*",
-                   self->variable_dir, dent->d_name);
+                   dir_path, dent->d_name);
           continue;
         }
 
-      pv_runtime_maybe_garbage_collect_subdir ("temporary runtime",
-                                               self->variable_dir,
-                                               self->variable_dir_fd,
+      pv_runtime_maybe_garbage_collect_subdir (description,
+                                               dir_path,
+                                               dir_fd,
                                                dent->d_name);
     }
 
   return TRUE;
+}
+
+static gboolean
+pv_runtime_garbage_collect (PvRuntime *self,
+                            SrtFileLock *variable_dir_lock,
+                            GError **error)
+{
+  g_return_val_if_fail (PV_IS_RUNTIME (self), FALSE);
+  g_return_val_if_fail (self->variable_dir != NULL, FALSE);
+  g_return_val_if_fail (error == NULL || *error == NULL, FALSE);
+
+  return pv_runtime_garbage_collect_dir (self,
+                                         "temporary runtime",
+                                         self->variable_dir,
+                                         self->variable_dir_fd,
+                                         variable_dir_lock,
+                                         error);
 }
 
 static gboolean
@@ -1850,7 +1874,9 @@ pv_runtime_finalize (GObject *object)
 
   pv_runtime_cleanup (self);
   g_free (self->bubblewrap);
+  g_free (self->flatpak_ldso_dir);
   g_free (self->helpers_dir_in_container);
+  g_clear_pointer (&self->ldso_lock, srt_file_lock_free);
   g_free (self->libcapsule_knowledge);
   g_strfreev (self->original_environ);
   g_clear_fd (&self->overrides_fd, NULL);
@@ -2127,16 +2153,12 @@ pv_runtime_adverb_regenerate_ld_so_cache (PvRuntime *self,
   SrtEmulator *emulator;
 
   /* This directory was set up in bind_runtime_ld_so() */
-  if (self->is_flatpak_env)
+  if (self->flags & PV_RUNTIME_FLAGS_FLATPAK_SUBSANDBOX)
     {
-      const gchar *xrd;
+      if (self->flatpak_ldso_dir == NULL)
+        return;
 
-      /* As in bind_runtime_ld_so(), we expect Flatpak to provide this
-       * in practice, even if the host system does not. */
-      xrd = g_environ_getenv (self->original_environ, "XDG_RUNTIME_DIR");
-      g_return_if_fail (xrd != NULL);
-
-      regen_dir = g_build_filename (xrd, "pressure-vessel", "ldso", NULL);
+      regen_dir = g_strdup (self->flatpak_ldso_dir);
     }
   else if (self->workarounds & PV_WORKAROUND_FLAGS_STEAMSNAP_356)
     {
@@ -2394,6 +2416,33 @@ pv_runtime_get_adverb (PvRuntime *self,
       flatpak_bwrap_add_args (bwrap,
                               "--lock-file", "/.ref",
                               NULL);
+    }
+
+  if (self->ldso_lock != NULL)
+    {
+      if (srt_file_lock_is_ofd (self->ldso_lock))
+        {
+          int fd = srt_file_lock_steal_fd (self->ldso_lock);
+          g_autofree gchar *fd_str = NULL;
+
+          g_clear_pointer (&self->ldso_lock, srt_file_lock_free);
+          g_debug ("Passing ld.so.cache lock fd %d down to adverb", fd);
+          flatpak_bwrap_add_fd (bwrap, fd);
+          fd_str = g_strdup_printf ("%d", fd);
+          flatpak_bwrap_add_args (bwrap,
+                                  "--fd", fd_str,
+                                  NULL);
+        }
+      else
+        {
+          g_autofree gchar *ref = g_build_filename (self->flatpak_ldso_dir,
+                                                    ".ref", NULL);
+
+          g_debug ("Telling process in container to lock %s", ref);
+          flatpak_bwrap_add_args (bwrap,
+                                  "--lock-file", ref,
+                                  NULL);
+        }
     }
 
   pv_runtime_adverb_regenerate_ld_so_cache (self, bwrap);
@@ -3891,6 +3940,180 @@ symlink_each_ld_so_file (PvRuntime *self,
 }
 
 static gboolean
+bind_runtime_ld_so_flatpak (PvRuntime *self,
+                            GError **error)
+{
+  const gchar *xrd = NULL;
+  g_autofree gchar *ldso_parent = NULL;
+  g_autofree gchar *ldso_runtime_dir = NULL;
+  g_autofree gchar *xrd_ld_so_conf = NULL;
+  g_autofree gchar *xrd_ld_so_cache = NULL;
+  g_autoptr(SrtFileLock) ldso_parent_lock = NULL;
+  g_autoptr(SrtFileLock) ldso_lock = NULL;
+  g_autoptr(GError) local_error = NULL;
+  glnx_autofd int sysroot_etc_dirfd = -1;
+  glnx_autofd int ldso_parent_fd = -1;
+  glnx_autofd int ldso_runtime_dirfd = -1;
+  gboolean created_dir = FALSE;
+  gboolean ret = FALSE;
+
+  g_return_val_if_fail (PV_IS_RUNTIME (self), FALSE);
+  g_return_val_if_fail (self->mutable_sysroot != NULL, FALSE);
+  g_return_val_if_fail (error == NULL || *error == NULL, FALSE);
+
+  sysroot_etc_dirfd = _srt_resolve_in_sysroot (self->mutable_sysroot->fd,
+                                               "/etc",
+                                               SRT_RESOLVE_FLAGS_MKDIR_P,
+                                               NULL, error);
+  if (sysroot_etc_dirfd < 0)
+    return FALSE;
+
+  /* Because we're running under Flatpak in this code path,
+   * we expect that there is a XDG_RUNTIME_DIR even if the host system
+   * doesn't provide one; and because we require Flatpak 1.11.1,
+   * we can assume it's shared between our current sandbox and the
+   * game's subsandbox, with the same path in both.
+   *
+   * Because Flatpak shares $XDG_RUNTIME_DIR across all instances of the
+   * app, each container needs its own tmp-XXXXXX subdirectory under
+   * $XDG_RUNTIME_DIR/pressure-vessel/ldso/ guarded by a .ref lock so
+   * concurrent launches do not overwrite a running container's cache and
+   * unused directories can be garbage-collected safely. */
+  xrd = g_environ_getenv (self->original_environ, "XDG_RUNTIME_DIR");
+  if (xrd == NULL || xrd[0] == '\0')
+    {
+      g_warning ("The environment variable XDG_RUNTIME_DIR is not set, skipping regeneration of ld.so");
+      return TRUE;
+    }
+
+  ldso_parent = g_build_filename (xrd, "pressure-vessel", "ldso", NULL);
+  if (g_mkdir_with_parents (ldso_parent, 0700) != 0)
+    return glnx_throw_errno_prefix (error, "Unable to create %s",
+                                    ldso_parent);
+
+  if (!glnx_opendirat (-1, ldso_parent, TRUE, &ldso_parent_fd, error))
+    return FALSE;
+
+  if (self->flags & PV_RUNTIME_FLAGS_GC_RUNTIMES)
+    {
+      ldso_parent_lock = srt_file_lock_new (ldso_parent_fd, ".ref",
+                                            (SRT_FILE_LOCK_FLAGS_CREATE
+                                             | SRT_FILE_LOCK_FLAGS_EXCLUSIVE),
+                                            &local_error);
+
+      if (ldso_parent_lock == NULL)
+        {
+          g_debug ("Unable to take an exclusive lock on %s/.ref, skipping GC: %s",
+                   ldso_parent, local_error->message);
+          g_clear_error (&local_error);
+        }
+      else if (!pv_runtime_garbage_collect_dir (self,
+                                                "temporary ldso directory",
+                                                ldso_parent,
+                                                ldso_parent_fd,
+                                                ldso_parent_lock,
+                                                error))
+        {
+          return FALSE;
+        }
+    }
+
+  /* Hold at least a shared lock on ldso_parent/.ref until our new
+   * tmp-XXXXXX/.ref is locked so another container's GC cannot remove
+   * our directory in the window between g_mkdtemp() and locking .ref. */
+  if (ldso_parent_lock == NULL)
+    {
+      ldso_parent_lock = srt_file_lock_new (ldso_parent_fd, ".ref",
+                                            (SRT_FILE_LOCK_FLAGS_CREATE
+                                             | SRT_FILE_LOCK_FLAGS_WAIT),
+                                            error);
+
+      if (ldso_parent_lock == NULL)
+        return FALSE;
+    }
+
+  ldso_runtime_dir = g_build_filename (ldso_parent, "tmp-XXXXXX", NULL);
+  if (g_mkdtemp (ldso_runtime_dir) == NULL)
+    return glnx_throw_errno_prefix (error,
+                                    "Cannot create temporary directory \"%s\"",
+                                    ldso_runtime_dir);
+  created_dir = TRUE;
+
+  if (!glnx_opendirat (-1, ldso_runtime_dir, FALSE, &ldso_runtime_dirfd, error))
+    goto out;
+
+  ldso_lock = srt_file_lock_new (ldso_runtime_dirfd, ".ref",
+                                 SRT_FILE_LOCK_FLAGS_CREATE,
+                                 error);
+  if (ldso_lock == NULL)
+    goto out;
+
+  xrd_ld_so_conf = g_build_filename (ldso_runtime_dir, "ld.so.conf", NULL);
+  xrd_ld_so_cache = g_build_filename (ldso_runtime_dir, "ld.so.cache", NULL);
+
+  /* Rename the original ld.so.cache and conf because we will create
+   * symlinks in their places */
+  if (!glnx_renameat (self->mutable_sysroot->fd, "etc/ld.so.cache",
+                      self->mutable_sysroot->fd, "etc/runtime-ld.so.cache", error))
+    goto out;
+  if (!glnx_renameat (self->mutable_sysroot->fd, "etc/ld.so.conf",
+                      self->mutable_sysroot->fd, "etc/runtime-ld.so.conf", error))
+    goto out;
+
+  if (!pv_runtime_symlinkat (xrd_ld_so_cache, self->mutable_sysroot->fd,
+                             "etc/ld.so.cache", error))
+    goto out;
+  if (!pv_runtime_symlinkat (xrd_ld_so_conf, self->mutable_sysroot->fd,
+                             "etc/ld.so.conf", error))
+    goto out;
+
+  /* Create a symlink to the runtime's version */
+  if (!pv_runtime_symlinkat ("/etc/runtime-ld.so.cache", ldso_runtime_dirfd,
+                             "runtime-ld.so.cache", error))
+    goto out;
+  if (!pv_runtime_symlinkat ("/etc/runtime-ld.so.conf", ldso_runtime_dirfd,
+                             "runtime-ld.so.conf", error))
+    goto out;
+
+  /* Initially it's a symlink to the runtime's version and we rely on
+   * LD_LIBRARY_PATH for our overrides, but -adverb will overwrite this
+   * symlink */
+  if (!pv_runtime_symlinkat ("runtime-ld.so.cache", ldso_runtime_dirfd,
+                             "ld.so.cache", error))
+    goto out;
+  if (!pv_runtime_symlinkat ("runtime-ld.so.conf", ldso_runtime_dirfd,
+                             "ld.so.conf", error))
+    goto out;
+
+  /* Initially we have the following situation:
+   * ($LDSO is $XDG_RUNTIME_DIR/pressure-vessel/ldso/tmp-XXXXXX)
+   * ${mutable_sysroot}/etc/ld.so.cache -> $LDSO/ld.so.cache
+   * $LDSO/ld.so.cache -> runtime-ld.so.cache
+   * $LDSO/runtime-ld.so.cache -> /etc/runtime-ld.so.cache
+   * ${mutable_sysroot}/etc/runtime-ld.so.cache is the original runtime's ld.so.cache
+   *
+   * After executing -adverb we expect the symlink $LDSO/ld.so.cache
+   * to be replaced with a newly generated ld.so.cache that incorporates the
+   * necessary paths from LD_LIBRARY_PATH, while -adverb keeps holding the
+   * lock on $LDSO/.ref until the container exits. */
+  g_clear_pointer (&self->ldso_lock, srt_file_lock_free);
+  g_clear_pointer (&self->flatpak_ldso_dir, g_free);
+  self->ldso_lock = g_steal_pointer (&ldso_lock);
+  self->flatpak_ldso_dir = g_steal_pointer (&ldso_runtime_dir);
+  ret = TRUE;
+
+out:
+  if (!ret && created_dir)
+    {
+      g_clear_pointer (&ldso_lock, srt_file_lock_free);
+      glnx_close_fd (&ldso_runtime_dirfd);
+      glnx_shutil_rm_rf_at (-1, ldso_runtime_dir, NULL, NULL);
+    }
+
+  return ret;
+}
+
+static gboolean
 bind_runtime_ld_so (PvRuntime *self,
                     FlatpakBwrap *bwrap,
                     SrtEnvOverlay *container_env,
@@ -3898,94 +4121,14 @@ bind_runtime_ld_so (PvRuntime *self,
 {
   g_return_val_if_fail (PV_IS_RUNTIME (self), FALSE);
   g_return_val_if_fail (bwrap == NULL || !pv_bwrap_was_finished (bwrap), FALSE);
-  g_return_val_if_fail (self->is_flatpak_env || bwrap != NULL, FALSE);
-  g_return_val_if_fail (self->mutable_sysroot != NULL || !self->is_flatpak_env, FALSE);
+  g_return_val_if_fail ((self->flags & PV_RUNTIME_FLAGS_FLATPAK_SUBSANDBOX)
+                        || bwrap != NULL, FALSE);
+  g_return_val_if_fail (self->mutable_sysroot != NULL
+                        || !(self->flags & PV_RUNTIME_FLAGS_FLATPAK_SUBSANDBOX), FALSE);
   g_return_val_if_fail (error == NULL || *error == NULL, FALSE);
 
-  if (self->is_flatpak_env)
-    {
-      const gchar *xrd = NULL;
-      g_autofree gchar *ldso_runtime_dir = NULL;
-      g_autofree gchar *xrd_ld_so_conf = NULL;
-      g_autofree gchar *xrd_ld_so_cache = NULL;
-      glnx_autofd int sysroot_etc_dirfd = -1;
-      glnx_autofd int ldso_runtime_dirfd = -1;
-
-      sysroot_etc_dirfd = _srt_resolve_in_sysroot (self->mutable_sysroot->fd,
-                                                   "/etc",
-                                                   SRT_RESOLVE_FLAGS_MKDIR_P,
-                                                   NULL, error);
-      if (sysroot_etc_dirfd < 0)
-        return FALSE;
-
-      /* Because we're running under Flatpak in this code path,
-       * we expect that there is a XDG_RUNTIME_DIR even if the host system
-       * doesn't provide one; and because we require Flatpak 1.11.1,
-       * we can assume it's shared between our current sandbox and the
-       * game's subsandbox, with the same path in both. */
-      xrd = g_environ_getenv (self->original_environ, "XDG_RUNTIME_DIR");
-      if (xrd == NULL)
-        {
-          g_warning ("The environment variable XDG_RUNTIME_DIR is not set, skipping regeneration of ld.so");
-          return TRUE;
-        }
-
-      ldso_runtime_dir = g_build_filename (xrd, "pressure-vessel", "ldso", NULL);
-      if (g_mkdir_with_parents (ldso_runtime_dir, 0700) != 0)
-        return glnx_throw_errno_prefix (error, "Unable to create %s",
-                                        ldso_runtime_dir);
-
-      xrd_ld_so_conf = g_build_filename (ldso_runtime_dir, "ld.so.conf", NULL);
-      xrd_ld_so_cache = g_build_filename (ldso_runtime_dir, "ld.so.cache", NULL);
-
-      if (!glnx_opendirat (-1, ldso_runtime_dir, TRUE, &ldso_runtime_dirfd, error))
-        return FALSE;
-
-      /* Rename the original ld.so.cache and conf because we will create
-       * symlinks in their places */
-      if (!glnx_renameat (self->mutable_sysroot->fd, "etc/ld.so.cache",
-                          self->mutable_sysroot->fd, "etc/runtime-ld.so.cache", error))
-        return FALSE;
-      if (!glnx_renameat (self->mutable_sysroot->fd, "etc/ld.so.conf",
-                          self->mutable_sysroot->fd, "etc/runtime-ld.so.conf", error))
-        return FALSE;
-
-      if (!pv_runtime_symlinkat (xrd_ld_so_cache, self->mutable_sysroot->fd,
-                                 "etc/ld.so.cache", error))
-        return FALSE;
-      if (!pv_runtime_symlinkat (xrd_ld_so_conf, self->mutable_sysroot->fd,
-                                 "etc/ld.so.conf", error))
-        return FALSE;
-
-      /* Create a symlink to the runtime's version */
-      if (!pv_runtime_symlinkat ("/etc/runtime-ld.so.cache", ldso_runtime_dirfd,
-                                 "runtime-ld.so.cache", error))
-        return FALSE;
-      if (!pv_runtime_symlinkat ("/etc/runtime-ld.so.conf", ldso_runtime_dirfd,
-                                 "runtime-ld.so.conf", error))
-        return FALSE;
-
-      /* Initially it's a symlink to the runtime's version and we rely on
-       * LD_LIBRARY_PATH for our overrides, but -adverb will overwrite this
-       * symlink */
-      if (!pv_runtime_symlinkat ("runtime-ld.so.cache", ldso_runtime_dirfd,
-                                 "ld.so.cache", error))
-        return FALSE;
-      if (!pv_runtime_symlinkat ("runtime-ld.so.conf", ldso_runtime_dirfd,
-                                 "ld.so.conf", error))
-        return FALSE;
-
-      /* Initially we have the following situation:
-       * ($XRD is an abbreviation for $XDG_RUNTIME_DIR)
-       * ${mutable_sysroot}/etc/ld.so.cache -> $XRD/pressure-vessel/ldso/ld.so.cache
-       * $XRD/pressure-vessel/ldso/ld.so.cache -> runtime-ld.so.cache
-       * $XRD/pressure-vessel/ldso/runtime-ld.so.cache -> ${mutable_sysroot}/etc/runtime-ld.so.cache
-       * ${mutable_sysroot}/etc/runtime-ld.so.cache is the original runtime's ld.so.cache
-       *
-       * After exectuting -adverb we expect the symlink $XRD/pressure-vessel/ldso/ld.so.cache
-       * to be replaced with a newly generated ld.so.cache that incorporates the
-       * necessary paths from LD_LIBRARY_PATH */
-    }
+  if (self->flags & PV_RUNTIME_FLAGS_FLATPAK_SUBSANDBOX)
+    return bind_runtime_ld_so_flatpak (self, error);
   else
     {
       g_assert (bwrap != NULL);
@@ -8752,11 +8895,8 @@ pv_runtime_bind (PvRuntime *self,
       && !bind_runtime_base (self, exports, bwrap, container_env, error))
     return FALSE;
 
-  if (bwrap != NULL || self->is_flatpak_env)
-    {
-      if (!bind_runtime_ld_so (self, bwrap, container_env, error))
-        return FALSE;
-    }
+  if (!bind_runtime_ld_so (self, bwrap, container_env, error))
+    return FALSE;
 
   if (self->providers != NULL)
     {

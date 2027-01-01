@@ -3518,6 +3518,321 @@ test_use_host_os (Fixture *f,
   assert_bwrap_does_not_contain (f->bwrap, "/srv");
 }
 
+static const char *
+find_bwrap_option_value (FlatpakBwrap *bwrap,
+                         const char *option)
+{
+  g_assert_nonnull (bwrap);
+  g_assert_nonnull (bwrap->argv);
+
+  for (gsize i = 0; i < bwrap->argv->len; i++)
+    {
+      const char *arg = g_ptr_array_index (bwrap->argv, i);
+
+      if (g_strcmp0 (arg, option) == 0 && i + 1 < bwrap->argv->len)
+        return g_ptr_array_index (bwrap->argv, i + 1);
+    }
+
+  return NULL;
+}
+
+/*
+ * Test that concurrent Flatpak subsandbox PvRuntime instances get distinct
+ * per-instance ld.so.cache directories under $XDG_RUNTIME_DIR/pressure-vessel/ldso/
+ * instead of colliding on a shared directory, that a second container does not
+ * clobber a running container's cache, and that stale unlocked directories are
+ * garbage-collected once their lock is released.
+ */
+static void
+test_flatpak_ldso_cache_per_instance (Fixture *f,
+                                      gconstpointer context)
+{
+  static const char * const runtime_paths[] =
+  {
+    "files/bin/",
+    "files/etc/ld.so.cache",
+    "files/etc/ld.so.conf",
+    "files/lib/",
+    "files/sbin/",
+  };
+  const PvRuntimeFlags flags = (PV_RUNTIME_FLAGS_FLATPAK_SUBSANDBOX
+                                | PV_RUNTIME_FLAGS_COPY_RUNTIME
+                                | PV_RUNTIME_FLAGS_GC_RUNTIMES
+                                | PV_RUNTIME_FLAGS_SINGLE_THREAD);
+  g_autoptr(SrtSubprocessRunner) runner = _srt_subprocess_runner_new ();
+  g_autoptr(GArray) archs = _srt_architecture_array_new ();
+  g_autoptr(GError) local_error = NULL;
+  g_autofree gchar *xdg_runtime_dir = NULL;
+  g_autofree gchar *ldso_parent = NULL;
+  g_autofree gchar *legacy_cache = NULL;
+  g_autofree gchar *keep_dir = NULL;
+  g_autofree gchar *keep_file = NULL;
+  g_autofree gchar *expected_prefix = NULL;
+  g_auto(GStrv) env = NULL;
+  g_autoptr(PvRuntime) runtime1 = NULL;
+  g_autoptr(PvRuntime) runtime2 = NULL;
+  g_autoptr(PvRuntime) runtime3 = NULL;
+  g_autoptr(PvRuntime) runtime_no_xrd = NULL;
+  g_autoptr(SrtEnvOverlay) container_env1 = NULL;
+  g_autoptr(SrtEnvOverlay) container_env2 = NULL;
+  g_autoptr(SrtEnvOverlay) container_env3 = NULL;
+  g_autoptr(SrtEnvOverlay) container_env_no_xrd = NULL;
+  g_autoptr(FlatpakBwrap) adverb1 = NULL;
+  g_autoptr(FlatpakBwrap) adverb2 = NULL;
+  g_autoptr(FlatpakBwrap) adverb3 = NULL;
+  g_autoptr(FlatpakBwrap) adverb_no_xrd = NULL;
+  g_autofree gchar *dir1 = NULL;
+  g_autofree gchar *dir2 = NULL;
+  g_autofree gchar *dir3 = NULL;
+  g_autofree gchar *cache1_path = NULL;
+  g_autofree gchar *conf1_path = NULL;
+  g_autofree gchar *cache2_path = NULL;
+  g_autofree gchar *target = NULL;
+  g_autofree gchar *contents = NULL;
+  SrtSysroot *sysroot1;
+  SrtSysroot *sysroot2;
+  const char *regen_dir;
+  gboolean ret;
+
+  fixture_populate_dir (f, f->mock_runtime_fd,
+                        runtime_paths, G_N_ELEMENTS (runtime_paths));
+
+  xdg_runtime_dir = g_build_filename (f->tmpdir.path, "xdg-run", NULL);
+  g_assert_no_errno (g_mkdir (xdg_runtime_dir, 0700));
+  ldso_parent = g_build_filename (xdg_runtime_dir, "pressure-vessel", "ldso", NULL);
+  expected_prefix = g_build_filename (ldso_parent, "tmp-", NULL);
+
+  /* Seed a legacy shared cache file and a kept directory to ensure GC
+   * leaves both untouched (mixed-version upgrade safety and keep sentinel). */
+  g_assert_no_errno (g_mkdir_with_parents (ldso_parent, 0700));
+  legacy_cache = g_build_filename (ldso_parent, "ld.so.cache", NULL);
+  ret = glnx_file_replace_contents_at (AT_FDCWD, legacy_cache,
+                                       (const guint8 *) "legacy-cache",
+                                       strlen ("legacy-cache"),
+                                       GLNX_FILE_REPLACE_NODATASYNC,
+                                       NULL, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+
+  keep_dir = g_build_filename (ldso_parent, "tmp-keepme", NULL);
+  g_assert_no_errno (g_mkdir (keep_dir, 0700));
+  keep_file = g_build_filename (keep_dir, "keep", NULL);
+  ret = glnx_file_replace_contents_at (AT_FDCWD, keep_file,
+                                       (const guint8 *) "", 0,
+                                       GLNX_FILE_REPLACE_NODATASYNC,
+                                       NULL, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+
+  env = g_strdupv (f->context->original_environ);
+  env = g_environ_setenv (env, "XDG_RUNTIME_DIR", xdg_runtime_dir, TRUE);
+
+  _srt_architecture_array_populate_with_defaults (archs);
+
+  /* Launch container 1 */
+  runtime1 = pv_runtime_new (f->mock_runtime,
+                             f->var,
+                             NULL,
+                             archs,
+                             NULL,
+                             "/home/me",
+                             _srt_const_strv (env),
+                             runner,
+                             flags,
+                             PV_WORKAROUND_FLAGS_NONE,
+                             &local_error);
+  g_assert_no_error (local_error);
+  g_assert_nonnull (runtime1);
+
+  container_env1 = _srt_env_overlay_new ();
+  ret = pv_runtime_bind (runtime1, NULL, NULL, container_env1, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+
+  adverb1 = flatpak_bwrap_new (flatpak_bwrap_empty_env);
+  ret = pv_runtime_get_adverb (runtime1, adverb1, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+
+  regen_dir = find_bwrap_option_value (adverb1, "--regenerate-ld.so-cache");
+  g_assert_nonnull (regen_dir);
+  g_assert_cmpstr (regen_dir, !=, ldso_parent);
+  g_assert_true (g_str_has_prefix (regen_dir, expected_prefix));
+  dir1 = g_strdup (regen_dir);
+
+  /* Verify mutable sysroot symlinks point into container 1's private ldso dir */
+  sysroot1 = pv_runtime_get_mutable_sysroot (runtime1);
+  g_assert_nonnull (sysroot1);
+  cache1_path = g_build_filename (dir1, "ld.so.cache", NULL);
+  conf1_path = g_build_filename (dir1, "ld.so.conf", NULL);
+
+  target = glnx_readlinkat_malloc (sysroot1->fd, "etc/ld.so.cache", NULL, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_cmpstr (target, ==, cache1_path);
+  g_clear_pointer (&target, g_free);
+
+  target = glnx_readlinkat_malloc (sysroot1->fd, "etc/ld.so.conf", NULL, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_cmpstr (target, ==, conf1_path);
+  g_clear_pointer (&target, g_free);
+
+  /* Verify initial symlink chain inside container 1's ldso dir */
+  target = glnx_readlinkat_malloc (AT_FDCWD, cache1_path, NULL, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_cmpstr (target, ==, "runtime-ld.so.cache");
+  g_clear_pointer (&target, g_free);
+
+  target = glnx_readlinkat_malloc (AT_FDCWD, conf1_path, NULL, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_cmpstr (target, ==, "runtime-ld.so.conf");
+  g_clear_pointer (&target, g_free);
+
+  /* Simulate pv-adverb regenerating ld.so.cache inside container 1 */
+  ret = glnx_file_replace_contents_at (AT_FDCWD, cache1_path,
+                                       (const guint8 *) "container-1-cache",
+                                       strlen ("container-1-cache"),
+                                       GLNX_FILE_REPLACE_NODATASYNC,
+                                       NULL, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+
+  /* pv_runtime_cleanup() runs before execve() and must keep dir1 alive */
+  pv_runtime_cleanup (runtime1);
+  g_assert_true (g_file_test (dir1, G_FILE_TEST_IS_DIR));
+  ret = g_file_get_contents (cache1_path, &contents, NULL, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+  g_assert_cmpstr (contents, ==, "container-1-cache");
+  g_clear_pointer (&contents, g_free);
+
+  /* Launch container 2 concurrently while container 1's adverb still holds its locks */
+  runtime2 = pv_runtime_new (f->mock_runtime,
+                             f->var,
+                             NULL,
+                             archs,
+                             NULL,
+                             "/home/me",
+                             _srt_const_strv (env),
+                             runner,
+                             flags,
+                             PV_WORKAROUND_FLAGS_NONE,
+                             &local_error);
+  g_assert_no_error (local_error);
+  g_assert_nonnull (runtime2);
+
+  container_env2 = _srt_env_overlay_new ();
+  ret = pv_runtime_bind (runtime2, NULL, NULL, container_env2, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+
+  adverb2 = flatpak_bwrap_new (flatpak_bwrap_empty_env);
+  ret = pv_runtime_get_adverb (runtime2, adverb2, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+
+  regen_dir = find_bwrap_option_value (adverb2, "--regenerate-ld.so-cache");
+  g_assert_nonnull (regen_dir);
+  g_assert_cmpstr (regen_dir, !=, ldso_parent);
+  g_assert_true (g_str_has_prefix (regen_dir, expected_prefix));
+  g_assert_cmpstr (regen_dir, !=, dir1);
+  dir2 = g_strdup (regen_dir);
+
+  /* Container 2 must not have deleted or overwritten container 1's cache */
+  g_assert_true (g_file_test (dir1, G_FILE_TEST_IS_DIR));
+  ret = g_file_get_contents (cache1_path, &contents, NULL, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+  g_assert_cmpstr (contents, ==, "container-1-cache");
+  g_clear_pointer (&contents, g_free);
+
+  /* Container 2's sysroot points to its own cache directory */
+  sysroot2 = pv_runtime_get_mutable_sysroot (runtime2);
+  g_assert_nonnull (sysroot2);
+  cache2_path = g_build_filename (dir2, "ld.so.cache", NULL);
+  target = glnx_readlinkat_malloc (sysroot2->fd, "etc/ld.so.cache", NULL, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_cmpstr (target, ==, cache2_path);
+  g_clear_pointer (&target, g_free);
+
+  /* Simulate container 1 exiting (releasing its lock fds) while container 2 stays alive */
+  g_clear_pointer (&adverb1, flatpak_bwrap_free);
+  g_clear_object (&runtime1);
+
+  /* Launch container 3: GC should remove dir1, keep dir2, and create a fresh dir3 */
+  runtime3 = pv_runtime_new (f->mock_runtime,
+                             f->var,
+                             NULL,
+                             archs,
+                             NULL,
+                             "/home/me",
+                             _srt_const_strv (env),
+                             runner,
+                             flags,
+                             PV_WORKAROUND_FLAGS_NONE,
+                             &local_error);
+  g_assert_no_error (local_error);
+  g_assert_nonnull (runtime3);
+
+  container_env3 = _srt_env_overlay_new ();
+  ret = pv_runtime_bind (runtime3, NULL, NULL, container_env3, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+
+  adverb3 = flatpak_bwrap_new (flatpak_bwrap_empty_env);
+  ret = pv_runtime_get_adverb (runtime3, adverb3, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+
+  regen_dir = find_bwrap_option_value (adverb3, "--regenerate-ld.so-cache");
+  g_assert_nonnull (regen_dir);
+  g_assert_true (g_str_has_prefix (regen_dir, expected_prefix));
+  g_assert_cmpstr (regen_dir, !=, dir1);
+  g_assert_cmpstr (regen_dir, !=, dir2);
+  dir3 = g_strdup (regen_dir);
+
+  /* Stale unlocked dir1 must be garbage-collected; locked dir2, dir3,
+   * legacy shared ld.so.cache, and tmp-keepme must all survive */
+  g_assert_false (g_file_test (dir1, G_FILE_TEST_EXISTS));
+  g_assert_true (g_file_test (dir2, G_FILE_TEST_IS_DIR));
+  g_assert_true (g_file_test (dir3, G_FILE_TEST_IS_DIR));
+  g_assert_true (g_file_test (keep_dir, G_FILE_TEST_IS_DIR));
+  ret = g_file_get_contents (legacy_cache, &contents, NULL, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+  g_assert_cmpstr (contents, ==, "legacy-cache");
+  g_clear_pointer (&contents, g_free);
+
+  /* Unset XDG_RUNTIME_DIR: should warn and skip ld.so regeneration without crashing */
+  env = g_environ_unsetenv (env, "XDG_RUNTIME_DIR");
+  runtime_no_xrd = pv_runtime_new (f->mock_runtime,
+                                   f->var,
+                                   NULL,
+                                   archs,
+                                   NULL,
+                                   "/home/me",
+                                   _srt_const_strv (env),
+                                   runner,
+                                   flags,
+                                   PV_WORKAROUND_FLAGS_NONE,
+                                   &local_error);
+  g_assert_no_error (local_error);
+  g_assert_nonnull (runtime_no_xrd);
+
+  container_env_no_xrd = _srt_env_overlay_new ();
+  g_test_expect_message ("pressure-vessel", G_LOG_LEVEL_WARNING,
+                         "*XDG_RUNTIME_DIR*");
+  ret = pv_runtime_bind (runtime_no_xrd, NULL, NULL, container_env_no_xrd, &local_error);
+  g_test_assert_expected_messages ();
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+
+  adverb_no_xrd = flatpak_bwrap_new (flatpak_bwrap_empty_env);
+  ret = pv_runtime_get_adverb (runtime_no_xrd, adverb_no_xrd, &local_error);
+  g_assert_no_error (local_error);
+  g_assert_true (ret);
+  g_assert_null (find_bwrap_option_value (adverb_no_xrd, "--regenerate-ld.so-cache"));
+}
+
 int
 main (int argc,
       char **argv)
@@ -3552,6 +3867,8 @@ main (int argc,
               setup, test_bind_usr, teardown);
   g_test_add ("/export-root-dirs", Fixture, NULL,
               setup, test_export_root_dirs, teardown);
+  g_test_add ("/flatpak-ldso-cache-per-instance", Fixture, NULL,
+              setup, test_flatpak_ldso_cache_per_instance, teardown);
   g_test_add ("/make-symlink-in-container/normal", Fixture,
               &default_config,
               setup, test_make_symlink_in_container, teardown);
